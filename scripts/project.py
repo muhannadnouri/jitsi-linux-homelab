@@ -100,8 +100,13 @@ def validate(config, root):
             and len({(p[3], p[4]) for p in media_ports}) == 1,
             "Publish the two web TCP ports and one JVB UDP port on each configured address.")
     require(len(set(ports)) == len(ports), "Duplicate published port.")
-    for _, _, address, port, target in ports:
-        ipaddress.ip_address(address)
+    for name, _, address, port, target in ports:
+        bind = ipaddress.ip_address(address)
+        setting = "WEB_BIND_ADDRESS" if name == "web" else "MEDIA_BIND_ADDRESS"
+        # Docker cannot publish an unscoped IPv6 link-local address; public traffic
+        # also cannot route to it. Keep loopback and private LAN addresses supported.
+        require(not (bind.version == 6 and bind.is_link_local),
+                f"{setting} is an IPv6 link-local address (fe80::/10). Use a routable address assigned to this host; see docs/IPV6-QUICK-START.md.")
         require(1 <= port <= 65535 and 1 <= target <= 65535, "Invalid published port.")
     mounts(services, root)
 
@@ -141,7 +146,9 @@ def validate(config, root):
     advertised = (jvb.get("JVB_ADVERTISE_IPS") or "").split(",")
     for candidate in advertised:
         address, sep, port = candidate.strip().partition("#")
-        ipaddress.ip_address(address)
+        ip = ipaddress.ip_address(address)
+        require(not (ip.version == 6 and ip.is_link_local),
+                "JVB_ADVERTISE_IPS contains an IPv6 link-local address (fe80::/10). Advertise a routable address reachable by participants.")
         require(not sep or port.isdigit() and 1 <= int(port) <= 65535, "Invalid advertised media port.")
     addresses = [ipaddress.ip_address(c.strip().partition("#")[0]) for c in advertised]
     for media_port in media_ports:

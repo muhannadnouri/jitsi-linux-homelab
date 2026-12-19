@@ -19,6 +19,8 @@ ip -6 route show default
 
 Select a stable, globally routable IPv6 address assigned to this machine. Public IPv6 addresses generally begin with `2` or `3`. Avoid link-local addresses beginning with `fe80:`, private addresses beginning with `fc` or `fd`, and addresses marked `temporary`. Make sure you have an IPv6 default route.
 
+**If there is no globally routable address on the machine, stop here.** An address beginning with `fe80:` is link-local. It cannot be used as the public AAAA value or as a Docker port binding. The router having its own public IPv6 address is insufficient; the LAN needs a delegated IPv6 prefix and the machine must obtain an address from it (typically through router advertisements/SLAAC or DHCPv6). Check the router's IPv6 LAN settings and the machine's network configuration before continuing.
+
 Save the address and your intended hostname as temporary shell variables:
 
 ```bash
@@ -64,7 +66,16 @@ dig +short AAAA "$JITSI_DOMAIN"
 dig +short A "$JITSI_DOMAIN"
 ```
 
-The first command should return your new machine's address. The second should be empty for an IPv6-only deployment. Address compression can make equivalent IPv6 addresses look different.
+The first command should return your new machine's globally routable address. The second should be empty for an IPv6-only deployment. Address compression can make equivalent IPv6 addresses look different.
+
+If the server's normal DNS lookup is empty, check the variable and query a public resolver directly from the same machine:
+
+```bash
+printf 'Domain: %s\n' "$JITSI_DOMAIN"
+dig @2606:4700:4700::1111 AAAA "$JITSI_DOMAIN" +noall +comments +answer +authority
+```
+
+If outbound IPv4 works, you can also query `dig @1.1.1.1 AAAA "$JITSI_DOMAIN"`. Compare the answer against `ip -6 address show scope global`. If DNS returns `fe80:`, a private `fc`/`fd` address or no usable answer, correct the AAAA record and wait for cached DNS results to expire before proceeding. A separate client network is needed later for the reachability test, not for a basic DNS lookup.
 
 ## 3. Configure your router
 

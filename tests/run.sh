@@ -111,6 +111,18 @@ ENV
 cp ipv6.env invalid-ipv6.env
 printf '\nDOCKER_IPV6=false\n' >> invalid-ipv6.env
 if validate_mode invalid-ipv6.env; then echo 'Expected disabled Docker IPv6 failure' >&2; exit 1; fi
+# Link-local IPv6 cannot be a Docker host binding or an advertised media candidate.
+for setting in WEB_BIND_ADDRESS MEDIA_BIND_ADDRESS JVB_ADVERTISE_IPS; do
+    cp ipv6.env link-local.env
+    value='[fe80::1234]'
+    if [[ "$setting" == JVB_ADVERTISE_IPS ]]; then value='fe80::1234'; fi
+    printf '\n%s=%s\n' "$setting" "$value" >> link-local.env
+    if output=$(validate_mode link-local.env 2>&1); then
+        echo "Expected link-local address rejection for $setting" >&2
+        exit 1
+    fi
+    [[ "$output" == *"$setting"* && "$output" == *'link-local'* ]]
+done
 cp ipv4.env proxy.env
 cat >> proxy.env <<'ENV'
 WEB_BIND_ADDRESS=192.168.50.20
