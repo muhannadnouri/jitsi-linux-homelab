@@ -22,6 +22,7 @@ JVB_ADVERTISE_IPS=2001:db8:50::10
 DOCKER_IPV6=true
 ENABLE_IPV6=1
 ENABLE_LETSENCRYPT=1
+LETSENCRYPT_LISTEN_IPV6=1
 LETSENCRYPT_DOMAIN=jitsi.example.com
 LETSENCRYPT_EMAIL=host@example.com
 ENABLE_HTTP_REDIRECT=1
@@ -179,7 +180,7 @@ For a proxy on the Jitsi host itself, bind the web addresses to `127.0.0.1` and 
 
 ## Dual stack (IPv4 and IPv6)
 
-Configure both the A and AAAA records and both sets of router/firewall rules. Use the public IPv4 example with `DOCKER_IPV6=true` and add the IPv6 bindings to each service's `ports` list in `compose.yaml` so the two web TCP ports and JVB UDP port are published on both host addresses:
+Configure both the A and AAAA records and both sets of router/firewall rules. Use the public IPv4 example with `DOCKER_IPV6=true` and `LETSENCRYPT_LISTEN_IPV6=1` (for built-in ACME) and add the IPv6 bindings to each service's `ports` list in `compose.yaml` so the two web TCP ports and JVB UDP port are published on both host addresses:
 
 ```yaml
 # Append these two entries under web.ports:
@@ -216,6 +217,6 @@ Use a certificate trusted by the connecting browsers and mobile clients. A priva
 
 ## Certificate and media notes
 
-Built-in ACME requires the public DNS name and reachable TCP port 80; use TCP 443 for the actual meetings. Preserve `config/storage/web` across deployments and avoid repeatedly requesting certificates. Test the DNS name from a different network before installation. The `LETSENCRYPT_USE_STAGING=1` option can help with initial ACME debugging; staging certificates are not trusted. Follow the upstream procedure for switching back to production certificates.
+Built-in ACME requires the public DNS name and reachable TCP port 80. With IPv6 web bindings, `LETSENCRYPT_LISTEN_IPV6=1` forces the bundled standalone ACME client to use an IPv6 listener; omit it on IPv4-only deployments. Use TCP 443 for the actual meetings. Preserve `config/storage/web` across deployments and avoid repeatedly requesting certificates. Test the DNS name from a different network before installation. The `LETSENCRYPT_USE_STAGING=1` option can help with initial ACME debugging; staging certificates are not trusted. Follow the upstream procedure for switching back to production certificates.
 
 If direct UDP is blocked by a guest's network, consider configuring an external TURN relay that is reachable by those clients and by the server. TURN is optional and not included in the core stack. See the [official Jitsi Docker guide](https://jitsi.github.io/handbook/docs/devops-guide/devops-guide-docker/) for current TURN and NAT settings, and [Docker IPv6 networking](https://docs.docker.com/engine/daemon/ipv6/) for bridge support.

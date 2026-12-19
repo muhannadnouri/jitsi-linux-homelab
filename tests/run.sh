@@ -106,8 +106,19 @@ WEB_BIND_ADDRESS=[2001:db8:50::10]
 MEDIA_BIND_ADDRESS=[2001:db8:50::10]
 JVB_ADVERTISE_IPS=2001:db8:50::10
 DOCKER_IPV6=true
+LETSENCRYPT_LISTEN_IPV6=1
 ENV
 [[ $(validate_mode ipv6.env) == https://jitsi.example.com ]]
+# Exercise the resolved ACME flag rather than only the published IPv6 socket.
+[[ $("$real_docker" compose --env-file ipv6.env config --format json |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["web"]["environment"]["Le_Listen_V6"])') == 1 ]]
+cp ipv6.env missing-acme-ipv6.env
+printf '\nLETSENCRYPT_LISTEN_IPV6=\n' >> missing-acme-ipv6.env
+if output=$(validate_mode missing-acme-ipv6.env 2>&1); then
+    echo 'Expected missing IPv6 ACME listener failure' >&2; exit 1
+fi
+[[ "$output" == *'LETSENCRYPT_LISTEN_IPV6=1'* ]]
+
 cp ipv6.env invalid-ipv6.env
 printf '\nDOCKER_IPV6=false\n' >> invalid-ipv6.env
 if validate_mode invalid-ipv6.env; then echo 'Expected disabled Docker IPv6 failure' >&2; exit 1; fi
@@ -137,6 +148,7 @@ ENV
 cp ipv4.env dual.env
 cat >> dual.env <<'ENV'
 DOCKER_IPV6=true
+LETSENCRYPT_LISTEN_IPV6=1
 JVB_ADVERTISE_IPS=203.0.113.10,192.168.50.10,2001:db8:50::10
 ENV
 cp compose.yaml dual-compose.yaml

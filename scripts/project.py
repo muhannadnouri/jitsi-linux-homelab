@@ -139,9 +139,18 @@ def validate(config, root):
         require(web.get("ENABLE_LETSENCRYPT") != "1", "Proxy TLS and built-in ACME cannot both be enabled.")
     else:
         require((url.port or 443) == https_port, "PUBLIC_URL must include the published HTTPS port.")
+    acme_ipv6 = web.get("Le_Listen_V6") or ""
+    require(acme_ipv6 in {"", "1"}, "LETSENCRYPT_LISTEN_IPV6 must be 1 or empty.")
     if web.get("ENABLE_LETSENCRYPT") == "1":
         require(web.get("LETSENCRYPT_DOMAIN") == url.hostname and web.get("LETSENCRYPT_EMAIL")
                 and {p[3] for p in web_ports} == {80, 443}, "ACME requires matching DNS, email and TCP 80/443.")
+        # acme.sh 3.0.7 defaults to socat's socket family unless explicitly told to
+        # listen on IPv6. Docker's IPv6 publish mapping targets the container IPv6.
+        ipv6_web = any(ipaddress.ip_address(p[2]).version == 6 for p in web_ports)
+        require(not ipv6_web or acme_ipv6 == "1",
+                "Set LETSENCRYPT_LISTEN_IPV6=1 for built-in ACME with IPv6 web bindings.")
+        require(ipv6_web or not acme_ipv6,
+                "Leave LETSENCRYPT_LISTEN_IPV6 empty for IPv4-only web bindings.")
     jvb = services["jvb"]["environment"]
     advertised = (jvb.get("JVB_ADVERTISE_IPS") or "").split(",")
     for candidate in advertised:

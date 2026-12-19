@@ -17,6 +17,7 @@ Keep `.env` private (`chmod 600 .env`). It is a Docker Compose dotenv file. The 
 | `ENABLE_P2P` | Default `0` to route meetings through your Videobridge |
 | `ENABLE_GUESTS` | `1` permits invited unauthenticated attendees, `0` requires accounts |
 | `ENABLE_LETSENCRYPT` | `1` enables built-in ACME issuance and renewal |
+| `LETSENCRYPT_LISTEN_IPV6` | `1` for built-in ACME with IPv6 web bindings; empty for IPv4-only |
 | `LETSENCRYPT_DOMAIN`, `LETSENCRYPT_EMAIL` | Domain and contact email for ACME |
 | `DISABLE_HTTPS` | `1` only when a trusted external HTTPS proxy terminates TLS |
 | `JICOFO_AUTH_PASSWORD`, `JVB_AUTH_PASSWORD` | Private service credentials generated on initial installation |

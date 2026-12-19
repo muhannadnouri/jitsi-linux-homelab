@@ -133,6 +133,9 @@ services:
             - LETSENCRYPT_EMAIL
             - LETSENCRYPT_USE_STAGING
             - LETSENCRYPT_ACME_SERVER
+            # The bundled acme.sh 3.0.7 uses this flag for its standalone listener.
+            # An IPv6 Docker bridge needs an IPv6 HTTP-01 listener, too.
+            - Le_Listen_V6=${LETSENCRYPT_LISTEN_IPV6:-}
             - MATOMO_ENDPOINT
             - MATOMO_SITE_ID
             - MICROSOFT_API_APP_CLIENT_ID
