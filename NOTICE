@@ -1,0 +1,4 @@
+Jitsi Linux Homelab incorporates Docker Compose configuration from
+jitsi/docker-jitsi-meet, release stable-11509-2, under Apache License 2.0.
+Source: https://github.com/jitsi/docker-jitsi-meet/tree/stable-11509-2
+See compose.yaml for the local modifications and LICENSE for the license text.

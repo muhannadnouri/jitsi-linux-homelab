@@ -1,0 +1,26 @@
+name: Validate
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  deployment:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell checks
+        run: |
+          shellcheck -x scripts/*.sh tests/*.sh
+          for file in scripts/*.sh tests/*.sh; do bash -n "$file"; done
+      - name: Validate Compose and matching stable images
+        run: |
+          docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example config --images | python3 -c '
+          import re, sys
+          images = [line.strip() for line in sys.stdin]
+          matches = [re.fullmatch(r"ghcr\.io/jitsi/(web|prosody|jicofo|jvb):(stable-\d+(?:-\d+)?)", image) for image in images]
+          assert len(matches) == 4 and all(matches)
+          assert {m[1] for m in matches} == {"web", "prosody", "jicofo", "jvb"}
+          assert len({m[2] for m in matches}) == 1
+          '
+      - name: Installer and maintenance regression checks
+        run: bash tests/run.sh

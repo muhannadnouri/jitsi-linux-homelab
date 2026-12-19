@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+config/
+backups/
+.jitsi.lock
+.restore-*/
+*.log
+*.tmp
+__pycache__/
+work/
+outputs/
