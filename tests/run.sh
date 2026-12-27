@@ -11,7 +11,7 @@ trap 'state_access rm -rf -- "$tmp"' EXIT
 project="$tmp/project"
 state="$tmp/state"
 mkdir -p "$project" "$state" "$tmp/bin"
-cp -r "$ROOT/scripts" "$project/"
+cp -R "$ROOT/scripts" "$project/"
 cp "$ROOT/compose.yaml" "$ROOT/.env.example" "$project/"
 printf '%s\n' "$real_docker" > "$state/real-docker"
 cat > "$tmp/bin/docker" <<'MOCK'
@@ -21,10 +21,15 @@ here=$(cd -- "$(dirname -- "$0")/.." && pwd)
 state="$here/state"
 if [[ ${1:-} == --host ]]; then shift 2; fi
 case "$1" in
-    info) exit 0 ;;
+    info) if [[ -f "$state/offline" ]]; then exit 1; fi; exit 0 ;;
     ps) if [[ -f "$state/exists" ]]; then echo abc; fi; exit 0 ;;
     inspect)
         case "$3" in
+            *State.Status*)
+                if grep -Fxq "$4" "$state/running"; then echo 'running healthy 0 0'; else echo 'exited unchecked 1 1'; fi ;;
+            *State.Error*) echo 'cannot assign requested address SECRET_CANARY' ;;
+            '{{json .NetworkSettings.Ports}}')
+                echo '{"8000/tcp":[{"HostIp":"127.0.0.1","HostPort":"8000"}],"8443/tcp":[{"HostIp":"127.0.0.1","HostPort":"8443"}],"10000/udp":[{"HostIp":"127.0.0.1","HostPort":"10000"}]}' ;;
             *project.working_dir*) if [[ -f "$state/foreign" ]]; then echo /other; else echo "$here/project"; fi ;;
             *project.config_files*) echo "$here/project/compose.yaml" ;;
             *) printf '[{"com.docker.compose.project":"jitsi-linux-homelab","com.docker.compose.project.working_dir":"%s","com.docker.compose.service":"web"},{}]\n' "$here/project" ;;
@@ -38,9 +43,16 @@ args=("$@")
 while [[ "$1" == --* || "$1" == -f ]]; do shift 2; done
 case "$1" in
     config) exec "$(cat "$state/real-docker")" compose "${args[@]}" ;;
-    ps) if [[ "$*" == *'--status running'* && -f "$state/running" ]]; then cat "$state/running"; fi ;;
+    logs) echo 'acme error SECRET_CANARY' ;;
+    ps) if [[ ${2:-} == -aq ]]; then
+            if [[ ! -f "$state/missing-$3" ]]; then echo "$3"; fi
+        elif [[ "$*" == *'--status running'* && -f "$state/running" ]]; then cat "$state/running"; fi ;;
     pull) echo pull >> "$state/actions" ;;
-    up) touch "$state/exists"; printf '%s\n' web prosody jicofo jvb > "$state/running"; echo up >> "$state/actions" ;;
+    up) if [[ "$*" == *--no-recreate* ]]; then
+            echo "$*" >> "$state/recovery"
+            rm -f "$state/missing-web"
+        fi
+        touch "$state/exists"; printf '%s\n' web prosody jicofo jvb > "$state/running"; echo up >> "$state/actions" ;;
     stop) : > "$state/running"; echo stop >> "$state/actions" ;;
     start) shift; printf '%s\n' "$@" > "$state/running"; echo start >> "$state/actions" ;;
     down) rm -f "$state/exists"; : > "$state/running"; echo down >> "$state/actions" ;;
@@ -169,6 +181,46 @@ touch "$state/foreign"
 if ./scripts/uninstall.sh; then echo 'Expected checkout collision failure' >&2; exit 1; fi
 rm "$state/foreign"
 [[ -f "$state/exists" ]]
+
+# Simulate a reachable frontend independently of CI host listeners.
+cat > "$tmp/bin/timeout" <<'MOCK'
+#!/usr/bin/env bash
+shift
+if [[ $3 == frontend ]]; then exit 0; fi
+exec "$@"
+MOCK
+chmod +x "$tmp/bin/timeout"
+sed -i '/^web$/d' "$state/running"
+if ./scripts/status.sh; then exit 1; fi
+./scripts/recover.sh --dry-run
+[[ ! -e "$state/recovery" ]]
+bundle=$(./scripts/diagnostics.sh)
+[[ $(stat -c %a "$bundle") == 600 && $(tar -tzf "$bundle") == report.txt ]]
+report=$(tar -xOzf "$bundle" report.txt)
+[[ $report == *'web exited'* && $report == *'Check address'* && $report != *SECRET_CANARY* ]]
+# Prevent a sudo fallback reaching the real CI daemon during the offline test.
+printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/sudo-offline"
+chmod +x "$tmp/bin/sudo-offline"
+for reason in conflict foreign offline; do
+    touch "$state/$reason"
+    if [[ $reason == offline ]]; then mv "$tmp/bin/sudo-offline" "$tmp/bin/sudo"; fi
+    if ./scripts/recover.sh; then exit 1; fi
+    rm "$state/$reason"
+    if [[ $reason == offline ]]; then rm "$tmp/bin/sudo"; fi
+done
+mv .env hidden.env
+if ./scripts/recover.sh; then exit 1; fi
+mv hidden.env .env
+[[ ! -e "$state/recovery" ]]
+./scripts/recover.sh
+./scripts/recover.sh
+touch "$state/missing-web"
+./scripts/recover.sh --boot
+[[ $(wc -l < "$state/recovery") == 2 ]]
+[[ $(grep -Fxc 'up -d --no-deps --no-recreate --pull never --no-build web' "$state/recovery") == 2 ]]
+[[ $(sha256sum .env) == "$first" ]]
+./scripts/doctor.sh
+rm "$tmp/bin/timeout"
 
 # Simulate Prosody and certificate data; capture the exact running subset.
 printf 'account\n' | state_access tee config/storage/prosody/account >/dev/null
