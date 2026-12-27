@@ -264,6 +264,29 @@ touch "$state/drift-jvb"
 ./scripts/recover.sh --recreate jvb
 [[ $(cat "$state/recreated") == $'up -d --no-deps --force-recreate --pull never --no-build web\nup -d --no-deps --force-recreate --pull never --no-build jvb' ]]
 [[ $(sha256sum .env) == "$first" ]]
+
+# Exercise the actual installer handoff without giving tests access to systemd.
+# Only the disposable fixture has its systemd helper replaced.
+cat > scripts/boot.py <<'PYBOOT'
+from pathlib import Path
+import sys
+Path("../state/boot-actions").open("a").write(sys.argv[1] + "\n")
+PYBOOT
+if ./scripts/boot-recovery.sh typo; then exit 1; fi
+if ./scripts/install.sh --unknown; then exit 1; fi
+./scripts/boot-recovery.sh status
+if ((EUID == 1000)); then
+    ./scripts/install.sh --enable-boot-recovery
+    touch "$state/offline"
+    if ./scripts/boot-recovery.sh enable; then exit 1; fi
+    rm "$state/offline"
+    [[ $(cat "$state/boot-actions") == $'status\nenable' ]]
+else
+    if ./scripts/install.sh --enable-boot-recovery; then exit 1; fi
+    [[ $(cat "$state/boot-actions") == status ]]
+fi
+[[ $(sha256sum .env) == "$first" ]]
+
 rm "$tmp/bin/timeout"
 
 # Simulate Prosody and certificate data; capture the exact running subset.

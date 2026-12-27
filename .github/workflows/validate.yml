@@ -24,5 +24,10 @@ jobs:
           '
       - name: Network and TLS probe tests
         run: PYTHONPATH=scripts python3 tests/test_probes.py
+      - name: Boot recovery manager and rendered systemd unit
+        run: |
+          PYTHONPATH=scripts python3 tests/test_boot.py
+          PYTHONPATH=scripts python3 -c 'import boot, getpass; print(boot.render(boot.ROOT, getpass.getuser()), end="")' > "$RUNNER_TEMP/jitsi-homelab.service"
+          systemd-analyze verify "$RUNNER_TEMP/jitsi-homelab.service"
       - name: Installer and maintenance regression checks
         run: bash tests/run.sh

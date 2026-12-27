@@ -149,6 +149,10 @@ If HTTP and HTTPS refuse connections after reboot, start with [recovery and opti
 | Back up | `./scripts/backup.sh` |
 | Apply a prepared release | `./scripts/update.sh` |
 | Restore | `./scripts/restore.sh backups/<archive>.tar.gz` |
+| [Enable optional systemd recovery](docs/RECOVERY.md#optional-systemd-boot-recovery) | `./scripts/boot-recovery.sh enable` |
+| Test recovery immediately | `./scripts/boot-recovery.sh test` |
+| Inspect the boot unit | `./scripts/boot-recovery.sh status` |
+| Disable and remove the managed unit | `./scripts/boot-recovery.sh disable` |
 | Remove containers | `./scripts/uninstall.sh` |
 
 Backup and restore preserve credentials, host accounts and TLS state. Read [Configuration and maintenance](docs/CONFIGURATION.md) before changing the pinned version. Archives are private and contain secrets.

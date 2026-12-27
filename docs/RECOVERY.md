@@ -127,48 +127,94 @@ Check external HTTP and HTTPS and complete a three-client call.
 
 ## Optional systemd boot recovery
 
-Docker's existing restart policy remains the default. Enable this one-shot
-unit only on machines where all four services should run after every boot.
+Docker restart policies remain the default. Opt in only if every Jitsi
+service should start after every reboot, including intentionally stopped
+services. The one-shot unit runs after Docker and `network-online.target`.
 It waits up to 30 two-second intervals for configured addresses and checks
-readiness up to 12 times. The unit has a four-minute overall timeout and
-does not run a continuous watchdog.
+service readiness up to 12 times, with a four-minute overall timeout.
+It does not continuously monitor services, recreate running containers
+or stop competing applications.
 
-Use an existing trusted deployment account with direct Docker access and
-UID 1000 for access to private mounts. Docker access is root-equivalent.
-The sample disables privilege escalation, so an account requiring sudo
-should use manual recovery instead. Do not grant additional permissions
-just to enable the unit. Keep the checkout writable only by trusted admins.
+Use the original trusted deployment account without prefixing the scripts
+with sudo. Check these prerequisites:
 
 ```bash
-sudo install -m 0644 systemd/jitsi-homelab.service /etc/systemd/system/
-sudoedit /etc/systemd/system/jitsi-homelab.service
+id -u
+docker --host unix:///var/run/docker.sock info >/dev/null
 ```
 
-Replace `jitsi-admin` and both occurrences of `/opt/jitsi-linux-homelab`
-with the account and absolute checkout path. After reviewing the dry run,
-test the unit. Starting it performs recovery immediately.
+The account must already have UID 1000 for private mounts and direct local
+Docker access. The unit sets `NoNewPrivileges=yes` and cannot prompt for
+sudo at boot. The manager uses sudo for system administration during setup.
+Docker access is root-equivalent. If these prerequisites fail, keep manual
+recovery. Do not grant Docker access or change user IDs just to enable it.
+Keep the checkout on a persistent filesystem available before login, outside
+`/tmp` and `/var/tmp`. Only trusted administrators should be able to edit
+the checkout or its parent directories.
+
+### Existing deployment
 
 ```bash
-sudo systemd-analyze verify /etc/systemd/system/jitsi-homelab.service
-sudo systemctl daemon-reload
-sudo systemctl start jitsi-homelab.service
+./scripts/doctor.sh
+./scripts/boot-recovery.sh enable
+./scripts/boot-recovery.sh test
+./scripts/boot-recovery.sh status
 sudo journalctl -b -u jitsi-homelab.service --no-pager
-sudo systemctl enable jitsi-homelab.service
 ```
 
-A successful one-shot returns to inactive. Check the journal and exit
-status. Before planned shutdown of services, moving the checkout, restore
-or uninstall, disable boot recovery with
-`sudo systemctl disable --now jitsi-homelab.service`. To remove it, delete
-only that installed unit file and run `sudo systemctl daemon-reload`.
+Enable runs a recovery preview, renders the current account and absolute
+checkout path into the template, verifies the unit and enables it for
+future boots. It does not pull images or restart containers. No manual
+unit editing is required. The separate test **runs recovery immediately**
+via systemd and may start missing or stopped services. Inspect the journal
+and resolve failures before rebooting. A successful one-shot normally shows
+`UnitFileState=enabled`, `ActiveState=inactive`, `Result=success` and
+`ExecMainStatus=0`. Use the current boot journal to confirm it actually ran.
+
+### During installation
+
+```bash
+./scripts/install.sh --enable-boot-recovery
+./scripts/boot-recovery.sh test
+```
+
+The installer pulls pinned images and may recreate services. Use this
+option during a planned install or when applying the new Compose health
+checks. If setup fails after installation, fix the reported issue and
+retry the standalone enable command. Running the installer without the
+flag preserves existing boot settings.
+
+### Disable or troubleshoot the unit
+
+Before a planned service shutdown, checkout move, restore or uninstall:
+
+```bash
+./scripts/boot-recovery.sh disable
+```
+
+Disable removes the matching managed unit and leaves containers and
+Docker restart policies alone. Repeated enable and disable commands are
+safe. A different unit, symlink or systemd override requires manual review
+with `sudo systemctl cat jitsi-homelab.service`. Back up any custom unit
+before deciding whether to migrate. The manager refuses to overwrite it.
 
 ## Reboot acceptance test
 
-During a maintenance window with console access available, verify a backup,
-record the working URL and run doctor. Reboot the server. Before manually
-starting services, inspect the current boot journal for Docker and the
-optional unit. Repeat status and doctor. Verify both public ports from
-another network, sign in with the existing host account, verify the TLS
-certificate and test a three-client meeting. Run recovery again and confirm
-it lists no stopped or missing services. Investigate any repeat failures
-before relying on unattended startup.
+During a maintenance window with console access available, verify a
+backup and record the working URL. After a successful unit test, reboot
+with `sudo systemctl reboot`. Reconnect and enter the original checkout.
+Before starting anything manually, run:
+
+```bash
+./scripts/boot-recovery.sh status
+sudo journalctl -b -u jitsi-homelab.service --no-pager
+./scripts/doctor.sh
+./scripts/recover.sh --dry-run
+```
+
+Check that the journal shows success for this boot, all four services
+are running, publications match and the preview proposes no changes.
+On failure, check `sudo journalctl -b -u docker --no-pager -n 200` and
+collect diagnostics before retrying. Test public HTTP and HTTPS from a
+separate network, sign in with the existing host account and verify a
+three-client audio, video and screen sharing session.

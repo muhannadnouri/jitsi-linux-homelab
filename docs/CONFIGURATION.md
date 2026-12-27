@@ -70,6 +70,8 @@ Only use archives you created and trust. The restore script first extracts and c
 
 ## Uninstall
 
+If enabled, run `./scripts/boot-recovery.sh disable` first to remove the optional systemd unit.
+
 ```bash
 ./scripts/uninstall.sh
 ```
