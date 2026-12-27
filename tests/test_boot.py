@@ -1,4 +1,6 @@
 """Exercise the unit manager in a private directory without touching the host manager."""
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import subprocess
 import tempfile
@@ -17,8 +19,12 @@ class BootTests(unittest.TestCase):
         self.fail_backup = False
         self.backup = self.dest.parent / "saved-unit"
         self.dropins = ""
+        self.stale = "no"
+        self.enabled = "disabled"
+        self.sample = self.dest.parent / "old-path"
         for mocked in (
             patch.object(boot, "DEST", self.dest),
+            patch.object(boot, "SAMPLE_ROOT", self.sample),
             patch.object(boot.os, "getuid", return_value=1000),
             patch.object(boot.pwd, "getpwuid", return_value=type("Account", (), {"pw_name": "lab"})),
             patch.object(boot.subprocess, "run", side_effect=self.run_command),
@@ -50,6 +56,10 @@ class BootTests(unittest.TestCase):
             elif command[0] != "systemctl":
                 self.fail(command)
         elif args[:2] == ["systemctl", "show"]:
+            if "NeedDaemonReload" in args:
+                out = self.stale
+            if "UnitFileState" in args:
+                out = self.enabled
             if "ActiveState" in args:
                 out = "inactive"
             if "FragmentPath" in args and self.dest.exists():
@@ -104,6 +114,32 @@ class BootTests(unittest.TestCase):
             boot.manage("migrate", repair=True)
         self.assertEqual(self.dest.read_text(), original)
         self.assertFalse(any("mv" in cmd for cmd in self.calls))
+
+    def test_only_disabled_abandoned_sample_can_move(self):
+        original = (boot.ROOT / "systemd" / boot.UNIT).read_text().replace("User=jitsi-admin", "User=lab")
+        self.dest.write_text(original)
+        self.enabled = "enabled"
+        with self.assertRaises(ValueError):
+            boot.manage("migrate")
+        self.enabled = "disabled"
+        self.sample.symlink_to("missing")
+        with self.assertRaises(ValueError):
+            boot.manage("migrate")
+        self.sample.unlink()
+        self.assertFalse(self.backup.exists())
+        boot.manage("migrate", repair=True)
+        self.assertEqual(self.backup.read_text(), original)
+        self.assertEqual(self.dest.read_text(), boot.render(boot.ROOT, "lab", repair=True))
+
+    def test_stale_unit_does_not_claim_or_run_repair(self):
+        boot.manage("enable", repair=True)
+        self.stale = "yes"
+        with redirect_stdout(StringIO()) as output:
+            boot.manage("status")
+        self.assertIn("RepairMissingPorts=unverified", output.getvalue())
+        with self.assertRaises(ValueError):
+            boot.manage("test")
+        self.assertFalse(any("start" in cmd for cmd in self.calls))
 
     def test_lifecycle(self):
         boot.manage("status")

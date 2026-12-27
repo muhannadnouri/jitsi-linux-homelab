@@ -9,9 +9,10 @@ open_deployment() {
     [[ -f compose.yaml && ! -L compose.yaml ]] || fail 'Missing or linked compose.yaml.'
     connect_docker
     assert_scope
-    validate "$ROOT" >/dev/null || fail 'Invalid deployment. Check .env and compose.yaml.'
     unset model
     model=$(compose config --format json) || fail 'Cannot resolve Compose configuration.'
+    state_command python3 scripts/project.py validate "$ROOT" <<< "$model" >/dev/null ||
+        fail 'Invalid deployment. Check .env and compose.yaml.'
 }
 
 probe() {
@@ -39,6 +40,7 @@ inventory() {
     mismatches=()
     repairable=()
     publication_snapshot=""
+    declare -gA affected_ids=()
     blocked=0
     # shellcheck disable=SC2034 # read by recover.sh
     found=0
@@ -69,6 +71,8 @@ inventory() {
             if ! probe_publication "$name" "$bindings"; then
                 mismatches+=("$name")
                 publication_snapshot+="$id $bindings;"
+                # shellcheck disable=SC2034 # read by recover.sh
+                affected_ids[$name]=$id
                 echo "Review the mapping and preview with ./scripts/recover.sh --dry-run --recreate $name"
             fi
         fi

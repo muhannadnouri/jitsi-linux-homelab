@@ -3,6 +3,58 @@ set -Eeuo pipefail
 # shellcheck source=scripts/operations.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/operations.sh"
 usage() { fail 'Usage: scripts/recover.sh [--dry-run] [--repair-ports | --recreate web|jvb] or scripts/recover.sh --boot [--repair-ports]'; }
+# Automatic recreation must not silently apply pending edits or a retagged image.
+verify_repair_inputs() {
+    local service id recorded expected image ref cached
+    for service in "${repairable[@]}"; do
+        id=${affected_ids[$service]}
+        [[ $(compose ps -aq "$service") == "$id" ]] || fail "$service changed during recovery."
+        expected=$(compose config --hash "$service") || fail 'Cannot verify Compose service settings.'
+        recorded=$(engine inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}} {{.Image}} {{.Config.Image}}' "$id")
+        read -r recorded image ref <<< "$recorded"
+        [[ -n $recorded && $expected == "$service $recorded" ]] ||
+            fail "$service settings differ or cannot be verified. Review changes before manual recreation."
+        cached=$(engine image inspect --format '{{.Id}}' "$ref") || fail "$service image unavailable."
+        [[ -n $image && $image == "$cached" ]] || fail "$service image changed. Review before manual recreation."
+    done
+}
+
+repair_publications() {
+    local previous stable attempt
+    # Require three identical observations of the affected containers. Reset
+    # the window when bindings or container IDs change. Never loop on repair.
+    ((repair && ${#mismatches[@]})) || return 0
+    previous=$publication_snapshot
+    stable=1
+    for attempt in {1..5}; do
+        echo "Waiting for Docker port publications ($attempt/5)"
+        sleep 3
+        inventory
+        if ((! ${#mismatches[@]})); then break; fi
+        if [[ $previous == "$publication_snapshot" ]]; then
+            ((stable+=1))
+        else
+            previous=$publication_snapshot
+            stable=1
+        fi
+        if ((stable >= 3)); then break; fi
+    done
+    if ((${#mismatches[@]})); then
+        ((stable >= 3 && ! ${#pending[@]} && ${#repairable[@]} == ${#mismatches[@]})) ||
+            fail 'Unstable or changed bindings. Refusing automatic replacement.'
+        assert_scope
+        [[ $(compose config --format json) == "$model" ]] || fail 'Compose changed during recovery.'
+        probe storage || fail 'Storage changed during recovery.'
+        probe addresses || fail 'Bind addresses changed during recovery.'
+        check_ports
+        verify_repair_inputs
+        replaced=("${repairable[@]}")
+        echo "Repairing missing publications once for: ${replaced[*]}"
+        compose up -d --no-deps --force-recreate --pull never --no-build "${replaced[@]}" ||
+            fail 'Port repair failed. Inspect Docker errors and run doctor.sh.'
+    fi
+}
+
 preview=0
 repair=0
 boot=0
@@ -37,6 +89,8 @@ if ((boot)); then
         echo "Waiting for configured addresses ($attempt/30)"
         sleep 2
     done
+    # Docker can finish restoring containers while the network comes up.
+    if ((attempt > 1)); then inventory; fi
 fi
 probe addresses || fail 'Check WEB_BIND_ADDRESS and MEDIA_BIND_ADDRESS against ip -br address.'
 check_ports
@@ -54,6 +108,7 @@ else
     if ((${#mismatches[@]})); then
         ((repair && ${#repairable[@]} == ${#mismatches[@]})) ||
             fail 'Review the targeted preview. Missing-only repairs require --repair-ports and matching saved settings.'
+        if ((preview)); then verify_repair_inputs; fi
         echo "If still missing after rechecks, recreate: ${repairable[*]}"
     fi
     if ((${#pending[@]})); then
@@ -73,38 +128,7 @@ else
         inventory
     fi
 
-    # Require three identical observations of the affected containers. Reset
-    # the window when bindings or container IDs change. Never loop on repair.
-    if ((repair && ${#mismatches[@]})); then
-        previous=$publication_snapshot
-        stable=1
-        for attempt in {1..5}; do
-            echo "Waiting for Docker port publications ($attempt/5)"
-            sleep 3
-            inventory
-            if ((! ${#mismatches[@]})); then break; fi
-            if [[ $previous == "$publication_snapshot" ]]; then
-                ((stable+=1))
-            else
-                previous=$publication_snapshot
-                stable=1
-            fi
-            if ((stable >= 3)); then break; fi
-        done
-        if ((${#mismatches[@]})); then
-            ((stable >= 3 && ! ${#pending[@]} && ${#repairable[@]} == ${#mismatches[@]})) ||
-                fail 'Unstable or changed bindings. Refusing automatic replacement.'
-            assert_scope
-            [[ $(compose config --format json) == "$model" ]] || fail 'Compose changed during recovery.'
-            probe storage || fail 'Storage changed during recovery.'
-            probe addresses || fail 'Bind addresses changed during recovery.'
-            check_ports
-            replaced=("${repairable[@]}")
-            echo "Repairing missing publications once for: ${replaced[*]}"
-            compose up -d --no-deps --force-recreate --pull never --no-build "${replaced[@]}" ||
-                fail 'Port repair failed. Inspect Docker errors and run doctor.sh.'
-        fi
-    fi
+    repair_publications
 fi
 # Existing containers may predate health checks. Always verify the published frontend.
 for attempt in {1..12}; do
@@ -120,7 +144,7 @@ for attempt in {1..12}; do
         if ((attempt < 3 && ${#replaced[@]})); then sleep 3; continue; fi
         fail 'Deployment still needs attention. Run doctor.sh before another repair.'
     fi
-    if ((!blocked && !${#pending[@]})) && probe frontend; then
+    if ((!blocked)) && probe frontend; then
         echo 'Local services ready. Verify public access and media separately.'
         exit 0
     fi

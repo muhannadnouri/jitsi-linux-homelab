@@ -51,6 +51,13 @@ class ProbeTests(unittest.TestCase):
             self.assertTrue(probes.addresses(services(address)))
             bind.assert_called_with((address, 0))
 
+    def test_malformed_tables_are_not_missing_ports(self):
+        for entries in (False, "", {}, [{"HostIp": None, "HostPort": "80"}],
+                        [{"HostIp": "127.0.0.1", "HostPort": "65536"}]):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                probes.mappings({"8000/tcp": entries})
+        self.assertEqual(probes.mappings({"8000/tcp": None}), set())
+
     def test_missing_publications(self):
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(probes.publication_status(services("2001:db8::2"), "web", {}, {}), 3)

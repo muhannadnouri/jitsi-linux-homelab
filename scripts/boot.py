@@ -10,6 +10,7 @@ import tempfile
 UNIT = "jitsi-homelab.service"
 DEST = Path("/etc/systemd/system") / UNIT
 ROOT = Path(__file__).resolve().parents[1]
+SAMPLE_ROOT = Path("/opt/jitsi-linux-homelab")
 
 
 def render(root, username, repair=False):
@@ -83,15 +84,32 @@ def check_fragment():
         raise ValueError("Expected the unmodified unit for this checkout. Check systemctl cat " + UNIT)
 
 
-def migrate(original, plain, automatic, desired, preview):
+def check_legacy_sample(original, username):
+    # The old manual instructions required replacing both account and path.
+    # Never adopt a different checkout solely because it happens to be offline.
+    sample = (ROOT / "systemd" / UNIT).read_bytes()
+    if original not in (sample, sample.replace(b"User=jitsi-admin", f"User={username}".encode())):
+        raise ValueError("Custom or foreign unit. Review systemctl cat " + UNIT + " manually.")
+    if SAMPLE_ROOT == ROOT:
+        return
+    print(f"Unit points to the sample directory {SAMPLE_ROOT}. Current checkout: {ROOT}")
+    try:
+        SAMPLE_ROOT.lstat()
+    except FileNotFoundError:
+        if property_value("UnitFileState") == "disabled":
+            return
+    raise ValueError("Sample path exists or unit is not disabled. Verify the old deployment manually.")
+
+
+def migrate(original, plain, automatic, desired, preview, username):
     if original is None:
         raise ValueError("No unit to migrate. Use enable instead.")
     check_fragment()
     if property_value("ActiveState") not in {"inactive", "failed"}:
         raise ValueError("Wait for the running unit to finish.")
     legacy = plain.partition("\n")[2].encode()
-    if original not in (plain.encode(), automatic.encode(), legacy, (ROOT / "systemd" / UNIT).read_bytes()):
-        raise ValueError("Custom or foreign unit. Review systemctl cat " + UNIT + " manually.")
+    if original not in (plain.encode(), automatic.encode(), legacy):
+        check_legacy_sample(original, username)
     if original == desired.encode():
         print("Managed unit already matches. No migration needed.")
         return
@@ -108,10 +126,17 @@ def manage(action, repair=False, preview=False):
         if not DEST.exists() and not DEST.is_symlink():
             print("Boot recovery is not installed by this manager.")
             return
+        policy = "unverified"
         if DEST.is_file() and not DEST.is_symlink():
-            content = DEST.read_bytes()
-            if content.startswith(b"# Managed by scripts/boot-recovery.sh\n"):
-                print("RepairMissingPorts=" + ("yes" if b" --boot --repair-ports\n" in content else "no"), flush=True)
+            installed = DEST.read_bytes()
+            user = pwd.getpwuid(os.getuid()).pw_name
+            if (property_value("FragmentPath") == str(DEST) and not property_value("DropInPaths")
+                    and property_value("NeedDaemonReload") == "no"):
+                if installed == render(ROOT, user, repair=True).encode():
+                    policy = "yes"
+                elif installed == render(ROOT, user).encode():
+                    policy = "no"
+        print("RepairMissingPorts=" + policy, flush=True)
         subprocess.run(["systemctl", "show", UNIT, "--property",
                         "FragmentPath,UnitFileState,ActiveState,Result,ExecMainStatus"], check=True)
         return
@@ -126,7 +151,7 @@ def manage(action, repair=False, preview=False):
         raise ValueError("Linked or irregular unit. Review manually.")
     original = DEST.read_bytes() if DEST.exists() else None
     if action == "migrate":
-        migrate(original, plain, automatic, content, preview)
+        migrate(original, plain, automatic, content, preview, username)
         return
     if original is not None and original not in (plain.encode(), automatic.encode()):
         raise ValueError("Unmanaged unit. Preview migrate --dry-run before adoption.")
@@ -152,6 +177,8 @@ def manage(action, repair=False, preview=False):
         subprocess.run(["systemctl", "is-enabled", "--quiet", UNIT], check=True)
         print("Boot recovery enabled. Run ./scripts/boot-recovery.sh test before rebooting.")
     else:
+        if property_value("NeedDaemonReload") != "no":
+            raise ValueError("systemd has stale settings. Review the unit and run sudo systemctl daemon-reload.")
         admin("systemctl", "start", UNIT)
         print("Boot recovery completed. Run ./scripts/doctor.sh to check the deployment.")
 

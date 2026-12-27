@@ -23,8 +23,11 @@ if [[ ${1:-} == --host ]]; then shift 2; fi
 case "$1" in
     info) if [[ -f "$state/offline" ]]; then exit 1; fi; exit 0 ;;
     ps) if [[ -f "$state/exists" ]]; then echo abc; fi; exit 0 ;;
+    image)
+        if [[ -f "$state/retagged" ]]; then echo other-image; else echo saved-image; fi; exit 0 ;;
     inspect)
         case "$3" in
+            *config-hash*) echo "$(cat "$state/$4.hash") saved-image fixture:$4" ;;
             *State.Status*)
                 if grep -Fxq "$4" "$state/running"; then echo 'running healthy 0 0'; else echo 'exited unchecked 1 1'; fi ;;
             *State.Error*) echo 'cannot assign requested address SECRET_CANARY' ;;
@@ -100,6 +103,9 @@ first=$(sha256sum .env)
 ./scripts/install.sh
 [[ $(sha256sum .env) == "$first" ]]
 cp .env "$state/original.env"
+for service in web jvb; do
+    "$real_docker" compose config --hash "$service" | cut -d' ' -f2 > "$state/$service.hash"
+done
 # Missing service credentials on a deployed project must fail without rotation.
 sed -i '/^JVB_AUTH_PASSWORD=/d' .env
 missing=$(sha256sum .env)
@@ -284,6 +290,13 @@ touch "$state/transient"
 touch "$state/drift-web"
 ./scripts/recover.sh --dry-run --repair-ports
 reject_repair --repair-ports --recreate web
+# A pending non-port edit or a changed local image must not ride along on a boot repair.
+printf '\nENABLE_HTTP_REDIRECT=1\n' >> .env
+reject_repair --repair-ports --dry-run
+cp "$state/original.env" .env
+touch "$state/retagged"
+reject_repair --repair-ports
+rm "$state/retagged"
 for reason in changed occupied invalid; do
     touch "$state/$reason"
     reject_repair --repair-ports

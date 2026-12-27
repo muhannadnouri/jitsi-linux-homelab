@@ -31,14 +31,18 @@ def mappings(bindings):
         raise ValueError("Invalid port table")
     result = set()
     for key, entries in bindings.items():
-        if not entries:
-            continue
         target, protocol = key.split("/")
-        if protocol not in {"tcp", "udp", "sctp"}:
-            raise ValueError("Invalid protocol")
+        if protocol not in {"tcp", "udp", "sctp"} or not 1 <= int(target) <= 65535:
+            raise ValueError("Invalid Docker target")
+        if entries is None:
+            continue  # Docker lists exposed but unpublished ports as null.
+        if not isinstance(entries, list):
+            raise ValueError("Invalid bindings")
         for item in entries:
-            address = ipaddress.ip_address(item["HostIp"] or "0.0.0.0")
-            result.add((int(target), protocol, address, int(item["HostPort"])))
+            host, port = item["HostIp"], item["HostPort"]
+            if not isinstance(host, str) or not isinstance(port, str) or not 1 <= int(port) <= 65535:
+                raise ValueError("Invalid host binding")
+            result.add((int(target), protocol, ipaddress.ip_address(host or "0.0.0.0"), int(port)))
     return result
 
 

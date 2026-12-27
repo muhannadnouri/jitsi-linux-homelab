@@ -151,7 +151,13 @@ again after startup, including when both web and JVB exited at boot.
   addresses and conflicts, then makes at most one Compose recreation
   attempt per invocation for the affected services together. It uses
   cached images, preserves persistent mounts and skips dependencies.
-  As with manual recreation, all current service settings apply.
+- Before automatic replacement, the preview and the real run compare
+  each affected container's Compose configuration hash (a fingerprint
+  of its service settings) and image ID with the current service and
+  cached image. A pending configuration edit, changed image or Compose
+  version that produces a different hash can block repair. Review
+  changes before using the targeted manual recreation procedure, which
+  applies the current settings. Avoid editing the checkout during recovery.
 - If the final checks fail, inspect doctor output and the journal before
   trying again. The command exits nonzero if any service still needs
   attention, even if another service was repaired successfully.
@@ -206,6 +212,12 @@ and resolve failures before rebooting. A successful one-shot normally shows
 `UnitFileState=enabled`, `ActiveState=inactive`, `Result=success` and
 `ExecMainStatus=0`. Use the current boot journal to confirm it actually ran.
 
+If status reports `RepairMissingPorts=unverified`, inspect the unit with
+`sudo systemctl cat jitsi-homelab.service`. Check the account, checkout,
+command and any overrides. If `systemctl show jitsi-homelab.service -p NeedDaemonReload`
+reports `yes`, review pending systemd changes before running
+`sudo systemctl daemon-reload`. Repeat status and test before rebooting.
+
 ### Adopt an older unit and enable port repair
 
 If the unit already exists, preview migration first. This also works for
@@ -232,9 +244,13 @@ in the journal. To return to start-only recovery, run
 `./scripts/boot-recovery.sh migrate --dry-run` followed by
 `./scripts/boot-recovery.sh migrate` without the repair flag.
 
-Migration accepts the exact original sample, its rendered version for
-this account and checkout, or either managed policy. A customized file,
-different checkout, running unit, link or drop-in requires manual review.
+Migration accepts the old unit rendered for this account and checkout
+or either managed policy. If your checkout is elsewhere, the original
+sample pointing at `/opt/jitsi-linux-homelab` is eligible only when the
+unit is disabled and that path is absent. The only permitted edit to
+that sample is replacing `jitsi-admin` with the current account.
+Other customizations, another deployment, a running unit, a symlink or
+a drop-in require manual review.
 Inspect it with `sudo systemctl cat jitsi-homelab.service`. Never discard
 a custom unit to bypass this check.
 
@@ -290,6 +306,12 @@ sudo journalctl -b -u jitsi-homelab.service --no-pager
 
 Check that the journal shows success for this boot, all four services
 are running, publications match and the preview proposes no changes.
+With port repair enabled, add `--repair-ports` to the preview. The journal
+line `Repairing missing publications once for` identifies a repair attempt.
+Confirm it succeeded by checking the later port results and service exit
+status. Healthy boots need no recreation. Historical bind errors can
+remain visible after recovery.
+
 On failure, check `sudo journalctl -b -u docker --no-pager -n 200` and
 collect diagnostics before retrying. Test public HTTP and HTTPS from a
 separate network, sign in with the existing host account and verify a

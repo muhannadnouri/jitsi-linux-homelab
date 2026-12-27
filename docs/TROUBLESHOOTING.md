@@ -72,7 +72,10 @@ If the probe succeeds on LAN but fails externally, check the router's actual rul
 
 Include the [reboot acceptance test](RECOVERY.md#reboot-acceptance-test) during scheduled maintenance.
 
-Use a test room and fictional account names. From the machine where Jitsi is actually deployed:
+Use a test room and fictional account names. Run the server checks on the
+deployment host. Keep all three clients in the room at the same time for
+the media test. Two clients can connect directly and bypass the video
+bridge. Opening the site over HTTPS alone cannot verify UDP media.
 
 - [ ] All four services are running and service logs are free of persistent startup failures.
 - [ ] The configured domain resolves to the intended public IPv4 and/or IPv6 address. HTTPS succeeds without certificate errors on a separate device.
