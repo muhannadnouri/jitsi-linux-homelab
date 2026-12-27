@@ -22,11 +22,23 @@ probe() {
     fi
 }
 
+probe_publication() {
+    probe published "$1" "$2" && return 0
+    case $? in
+        4) repairable+=("$1") ;;
+        3) ;; # Unexpected mappings or changed settings need manual review.
+        *) fail 'Could not verify Docker mappings. No repair authorized.' ;;
+    esac
+    return 1
+}
+
 # Never pass container error text or application logs through to the report.
 inventory() {
     local name id details state health restarts code bindings
     pending=()
     mismatches=()
+    repairable=()
+    publication_snapshot=""
     blocked=0
     # shellcheck disable=SC2034 # read by recover.sh
     found=0
@@ -54,13 +66,10 @@ inventory() {
         if [[ $state == running && ( $name == web || $name == jvb ) ]]; then
             bindings=$(engine inspect --format '[{{json .NetworkSettings.Ports}},{{json .HostConfig.PortBindings}}]' "$id") ||
                 fail 'Cannot inspect published ports.'
-            if probe published "$name" "$bindings"; then
-                :
-            elif [[ $? == 3 ]]; then
+            if ! probe_publication "$name" "$bindings"; then
                 mismatches+=("$name")
+                publication_snapshot+="$id $bindings;"
                 echo "Review the mapping and preview with ./scripts/recover.sh --dry-run --recreate $name"
-            else
-                fail 'Could not verify Docker mappings. No repair authorized.'
             fi
         fi
         if [[ $state != running ]]; then
@@ -69,7 +78,7 @@ inventory() {
     done
 }
 
-report() {
+report_checks() {
     local failed=0
     open_deployment
     echo 'OK Docker, Compose, checkout and configuration'
@@ -103,4 +112,9 @@ report() {
     fi
     if ((failed)); then echo 'UNHEALTHY. Review doctor.sh and recover.sh --dry-run.'; return 1; fi
     echo 'Local checks passed. Verify external access and media separately.'
+}
+
+
+report() {
+    report_checks "$1" | awk '!/^Historical / || !seen[$0]++'
 }

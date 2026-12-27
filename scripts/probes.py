@@ -42,7 +42,7 @@ def mappings(bindings):
     return result
 
 
-def published(services, name, active, configured):
+def publication_status(services, name, active, configured):
     expected = {(target, proto, ipaddress.ip_address(address), port)
                 for service, proto, address, port, target in configured_ports(services)
                 if service == name}
@@ -65,7 +65,12 @@ def published(services, name, active, configured):
               f"{proto.upper()} {port} -> {target}")
     if requested != expected:
         print("WARN", name, "Docker creation settings differ from Compose. Review configuration changes.")
-    return actual == expected
+    if actual == expected:
+        return 0
+    # A strict subset excludes unexpected bindings and changes of address/port.
+    if requested == expected and actual < expected:
+        return 4
+    return 3
 
 
 def addresses(services):
@@ -158,6 +163,7 @@ def hints(text):
         if re.search(pattern, text, re.I):
             print("Historical hint:", advice)
     # Only report the numeric host port from recognizable Docker bind errors.
+    seen = set()
     for match in re.finditer(
             r"(?:bind for|failed to bind host port(?: for)?|listen (?:tcp|udp)6?) "
             r"(\[[0-9a-f:]+\]|[0-9.]+):(\d{1,5})\b", text, re.I):
@@ -165,7 +171,10 @@ def hints(text):
             address = ipaddress.ip_address(match[1].strip("[]"))
         except ValueError:
             continue
-        print("Historical bind error", f"IPv{address.version}", "port", int(match[2]))
+        key = (address.version, int(match[2]))
+        if key not in seen:
+            seen.add(key)
+            print("Historical bind error", f"IPv{key[0]}", "port", key[1])
 
 
 if __name__ == "__main__":
@@ -178,7 +187,7 @@ if __name__ == "__main__":
             if action == "published":
                 active, configured = json.loads(sys.argv[3])
                 # Only a completed comparison can authorize a targeted repair.
-                sys.exit(0 if published(services, sys.argv[2], active, configured) else 3)
+                sys.exit(publication_status(services, sys.argv[2], active, configured))
             checks = {"storage": storage, "addresses": addresses, "dns": dns, "frontend": frontend}
             sys.exit(0 if checks[action](services) else 1)
     except (OSError, ValueError, KeyError, TypeError):

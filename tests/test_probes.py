@@ -53,7 +53,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_missing_publications(self):
         with redirect_stdout(io.StringIO()) as output:
-            self.assertFalse(probes.published(services("2001:db8::2"), "web", {}, {}))
+            self.assertEqual(probes.publication_status(services("2001:db8::2"), "web", {}, {}), 3)
         self.assertIn("IPv6 TCP 80 -> 8000", output.getvalue())
         self.assertIn("IPv6 TCP 443 -> 8443", output.getvalue())
 
@@ -61,12 +61,15 @@ class ProbeTests(unittest.TestCase):
         bindings = {f"{target}/tcp": [{"HostIp": "2001:db8:0::2", "HostPort": port}]
                     for target, port in ((8000, "80"), (8443, "443"))}
         model = services("2001:db8::2")
-        self.assertTrue(probes.published(model, "web", bindings, bindings))
+        self.assertEqual(probes.publication_status(model, "web", bindings, bindings), 0)
         with redirect_stdout(io.StringIO()) as output:
-            self.assertFalse(probes.published(model, "web", None, bindings))
+            self.assertEqual(probes.publication_status(model, "web", None, bindings), 4)
         self.assertIn("container config=matches, active=missing", output.getvalue())
+        partial = {"8000/tcp": bindings["8000/tcp"]}
+        self.assertEqual(probes.publication_status(model, "web", partial, bindings), 4)
+        self.assertEqual(probes.publication_status(model, "web", partial, partial), 3)
         extra = dict(bindings, **{"9000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "9000"}]})
-        self.assertFalse(probes.published(model, "web", extra, bindings))
+        self.assertEqual(probes.publication_status(model, "web", extra, bindings), 3)
 
     @patch("project.subprocess.check_output")
     def test_conflicting_process_is_local_only(self, ss):

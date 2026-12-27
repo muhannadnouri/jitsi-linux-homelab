@@ -2,14 +2,16 @@
 set -Eeuo pipefail
 # shellcheck source=scripts/operations.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/operations.sh"
-usage() { fail 'Usage: scripts/recover.sh [--dry-run] [--recreate web|jvb] or scripts/recover.sh --boot'; }
+usage() { fail 'Usage: scripts/recover.sh [--dry-run] [--repair-ports | --recreate web|jvb] or scripts/recover.sh --boot [--repair-ports]'; }
 preview=0
+repair=0
 boot=0
 target=''
 while (($#)); do
     case "$1" in
         --dry-run) preview=1 ;;
         --boot) boot=1 ;;
+        --repair-ports) repair=1 ;;
         --recreate)
             [[ -z $target && ( ${2:-} == web || ${2:-} == jvb ) ]] || usage
             target=$2
@@ -19,6 +21,7 @@ while (($#)); do
     shift
 done
 if ((boot)) && [[ $preview == 1 || -n $target ]]; then usage; fi
+if ((repair)) && [[ -n $target ]]; then usage; fi
 if ((preview)); then
     echo 'Preview only. No services will change.'
 else
@@ -37,6 +40,7 @@ if ((boot)); then
 fi
 probe addresses || fail 'Check WEB_BIND_ADDRESS and MEDIA_BIND_ADDRESS against ip -br address.'
 check_ports
+replaced=()
 if [[ -n $target ]]; then
     [[ " ${mismatches[*]} " == *" $target "* ]] ||
         fail "No verified running $target publication mismatch. Refusing recreation."
@@ -45,9 +49,13 @@ if [[ -n $target ]]; then
     if ((preview)); then exit 0; fi
     compose up -d --no-deps --force-recreate --pull never --no-build "$target" ||
         fail 'Recreation failed. Inspect Docker errors and run doctor.sh.'
-elif ((${#mismatches[@]})); then
-    fail 'Review the targeted preview above. Automatic recovery never replaces running containers.'
+    replaced=("$target")
 else
+    if ((${#mismatches[@]})); then
+        ((repair && ${#repairable[@]} == ${#mismatches[@]})) ||
+            fail 'Review the targeted preview. Missing-only repairs require --repair-ports and matching saved settings.'
+        echo "If still missing after rechecks, recreate: ${repairable[*]}"
+    fi
     if ((${#pending[@]})); then
         echo "Start or create from local images: ${pending[*]}"
     else
@@ -55,19 +63,62 @@ else
     fi
     if ((preview)); then
         if ((blocked)); then echo 'Some containers are not ready. Review doctor.sh.'; fi
-        if ((! ${#pending[@]})); then probe frontend || fail 'Frontend unavailable. Check web logs.'; fi
+        if ((repair)); then echo 'Missing publications after startup will also be checked for repair.'; fi
+        if ((! ${#pending[@]} && ! ${#mismatches[@]})); then probe frontend || fail 'Frontend unavailable. Check web logs.'; fi
         exit 0
     fi
     if ((${#pending[@]})); then
         compose up -d --no-deps --no-recreate --pull never --no-build "${pending[@]}" ||
             fail 'Startup failed. Check cached images and Docker errors with doctor.sh.'
+        inventory
+    fi
+
+    # Require three identical observations of the affected containers. Reset
+    # the window when bindings or container IDs change. Never loop on repair.
+    if ((repair && ${#mismatches[@]})); then
+        previous=$publication_snapshot
+        stable=1
+        for attempt in {1..5}; do
+            echo "Waiting for Docker port publications ($attempt/5)"
+            sleep 3
+            inventory
+            if ((! ${#mismatches[@]})); then break; fi
+            if [[ $previous == "$publication_snapshot" ]]; then
+                ((stable+=1))
+            else
+                previous=$publication_snapshot
+                stable=1
+            fi
+            if ((stable >= 3)); then break; fi
+        done
+        if ((${#mismatches[@]})); then
+            ((stable >= 3 && ! ${#pending[@]} && ${#repairable[@]} == ${#mismatches[@]})) ||
+                fail 'Unstable or changed bindings. Refusing automatic replacement.'
+            assert_scope
+            [[ $(compose config --format json) == "$model" ]] || fail 'Compose changed during recovery.'
+            probe storage || fail 'Storage changed during recovery.'
+            probe addresses || fail 'Bind addresses changed during recovery.'
+            check_ports
+            replaced=("${repairable[@]}")
+            echo "Repairing missing publications once for: ${replaced[*]}"
+            compose up -d --no-deps --force-recreate --pull never --no-build "${replaced[@]}" ||
+                fail 'Port repair failed. Inspect Docker errors and run doctor.sh.'
+        fi
     fi
 fi
 # Existing containers may predate health checks. Always verify the published frontend.
 for attempt in {1..12}; do
-    if [[ -n $target ]] || ((attempt > 1 || ${#pending[@]})); then inventory; fi
+    if ((attempt > 1 || ${#replaced[@]})); then inventory; fi
+    if ((attempt == 1)); then
+        for service in "${replaced[@]}"; do
+            if [[ " ${mismatches[*]} ${pending[*]} " != *" $service "* ]]; then
+                echo "$service recreation completed. Checking overall deployment readiness."
+            fi
+        done
+    fi
     if ((${#mismatches[@]} || ${#pending[@]})); then
-        fail 'Services still need attention. Review doctor.sh before another repair.'
+        if ((attempt < 3 && ${#replaced[@]})); then sleep 3; continue; fi
+        fail 'Deployment still needs attention. Run doctor.sh before another repair.'
     fi
     if ((!blocked && !${#pending[@]})) && probe frontend; then
         echo 'Local services ready. Verify public access and media separately.'

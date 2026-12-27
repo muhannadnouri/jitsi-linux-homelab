@@ -33,6 +33,8 @@ case "$1" in
                 if [[ $4 == jvb ]]; then table='{"10000/udp":[{"HostIp":"127.0.0.1","HostPort":"10000"}]}'; fi
                 active=$table
                 if [[ -f "$state/drift-$4" ]]; then active='{}'; fi
+                if [[ -f "$state/transient" && $4 == web ]]; then active='{}'; rm "$state/transient"; fi
+                if [[ -f "$state/changed" ]]; then table='{}'; fi
                 if [[ -f "$state/invalid" ]]; then active='invalid'; fi
                 echo "[$active,$table]" ;;
             *RestartPolicy*)
@@ -61,7 +63,11 @@ case "$1" in
     pull) echo pull >> "$state/actions" ;;
     up) if [[ "$*" == *--force-recreate* ]]; then
             echo "$*" >> "$state/recreated"
-            rm -f "$state/drift-${!#}"
+            if [[ ! -f "$state/stuck" ]]; then
+                for arg in "$@"; do
+                    if [[ $arg == web || $arg == jvb ]]; then rm -f "$state/drift-$arg"; fi
+                done
+            fi
         elif [[ "$*" == *--no-recreate* ]]; then
             echo "$*" >> "$state/recovery"
             rm -f "$state/missing-web"
@@ -263,6 +269,30 @@ plan=$(./scripts/recover.sh --dry-run --recreate web)
 touch "$state/drift-jvb"
 ./scripts/recover.sh --recreate jvb
 [[ $(cat "$state/recreated") == $'up -d --no-deps --force-recreate --pull never --no-build web\nup -d --no-deps --force-recreate --pull never --no-build jvb' ]]
+[[ $(sha256sum .env) == "$first" ]]
+
+# Reproduce both stopped services starting without active publications.
+mv "$state/recreated" "$state/manual"
+printf '%s\n' prosody jicofo > "$state/running"
+touch "$state/drift-web" "$state/drift-jvb"
+./scripts/recover.sh --boot --repair-ports
+[[ $(cat "$state/recreated") == 'up -d --no-deps --force-recreate --pull never --no-build web jvb' ]]
+mv "$state/recreated" "$state/auto"
+./scripts/recover.sh --repair-ports
+touch "$state/transient"
+./scripts/recover.sh --repair-ports
+touch "$state/drift-web"
+./scripts/recover.sh --dry-run --repair-ports
+reject_repair --repair-ports --recreate web
+for reason in changed occupied invalid; do
+    touch "$state/$reason"
+    reject_repair --repair-ports
+    rm "$state/$reason"
+done
+touch "$state/stuck"
+if ./scripts/recover.sh --repair-ports; then exit 1; fi
+[[ $(cat "$state/recreated") == 'up -d --no-deps --force-recreate --pull never --no-build web' ]]
+rm "$state/stuck" "$state/drift-web"
 [[ $(sha256sum .env) == "$first" ]]
 
 # Exercise the actual installer handoff without giving tests access to systemd.
