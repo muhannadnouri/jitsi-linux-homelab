@@ -1,11 +1,13 @@
 # Troubleshooting
 
+If HTTP and HTTPS both refuse connections after a reboot, [check all four services and preview recovery](RECOVERY.md) before changing anything.
+
 ## Quick checks
 
 From the project directory:
 
 ```bash
-sudo docker compose ps
+sudo docker compose ps -a
 sudo docker compose logs --tail=80 web prosody jicofo jvb
 sudo ss -lntup
 ```
@@ -14,6 +16,9 @@ Logs may contain network addresses, names or meeting details. Redact before shar
 
 | Symptom | Check |
 |---|---|
+| Both services started but Docker shows saved ports matching and active ports missing | [Preview bounded automatic repair](RECOVERY.md#automatic-repair-of-missing-publications) |
+| Existing systemd unit differs | [Check compatibility and preview migration](RECOVERY.md#adopt-an-older-unit-and-enable-port-repair) |
+| Running web or JVB with missing or different active port mappings | [Check conflicts and preview targeted recreation](RECOVERY.md#repair-a-running-container-with-incorrect-published-ports) |
 | Installer cannot access Docker | Engine is running; correct local socket access; Compose plugin is available |
 | Installer reports a port in use | Check existing listeners and containers; adjust this project's bind addresses or use the shared proxy setup |
 | Docker fails to bind a `fe80:` IPv6 address, or the installer rejects a link-local address | Run `ip -6 address show scope global`; set both bind addresses and the advertised media address to a routable IP assigned to the server. Correct the AAAA record, router and firewall rules. |
@@ -65,7 +70,12 @@ If the probe succeeds on LAN but fails externally, check the router's actual rul
 
 ## Acceptance checklist
 
-Use a test room and fictional account names. From the machine where Jitsi is actually deployed:
+Include the [reboot acceptance test](RECOVERY.md#reboot-acceptance-test) during scheduled maintenance.
+
+Use a test room and fictional account names. Run the server checks on the
+deployment host. Keep all three clients in the room at the same time for
+the media test. Two clients can connect directly and bypass the video
+bridge. Opening the site over HTTPS alone cannot verify UDP media.
 
 - [ ] All four services are running and service logs are free of persistent startup failures.
 - [ ] The configured domain resolves to the intended public IPv4 and/or IPv6 address. HTTPS succeeds without certificate errors on a separate device.

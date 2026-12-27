@@ -3,6 +3,14 @@ set -Eeuo pipefail
 # shellcheck source=scripts/common.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
+case "$#:${1:-}" in
+    0:) ;;
+    1:--enable-boot-recovery)
+        ((EUID == 1000)) || fail 'Boot recovery requires UID 1000. Run without sudo or omit the flag.'
+        ;;
+    *) fail 'Usage: scripts/install.sh [--enable-boot-recovery]' ;;
+esac
+
 # shellcheck source=/dev/null
 source /etc/os-release
 case "${ID:-} ${ID_LIKE:-}" in
@@ -129,3 +137,8 @@ url=$(validate "$ROOT")
 prepare_storage
 start_project
 printf 'Jitsi URL: %s\nCreate a meeting host account using docs/SECURITY.md.\n' "$url"
+if [[ ${1:-} == --enable-boot-recovery ]]; then
+    # Installation succeeded. Release the install lock before the manager takes it.
+    exec 9>&-
+    exec ./scripts/boot-recovery.sh enable
+fi

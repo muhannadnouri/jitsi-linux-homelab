@@ -135,12 +135,26 @@ See [Networking](docs/NETWORKING.md) for exact configurations.
 
 ## Maintenance
 
+If HTTP and HTTPS refuse connections after reboot, start with [recovery and optional boot automation](docs/RECOVERY.md). Collect diagnostics before restarting services.
+
 | Task | Command |
 |---|---|
+| Check local services and ports | `./scripts/status.sh` |
+| Diagnose startup and connectivity | `./scripts/doctor.sh` |
+| Save a private support report | `./scripts/diagnostics.sh` |
+| Preview recovery | `./scripts/recover.sh --dry-run` |
+| [Preview repair of a running web container with incorrect ports](docs/RECOVERY.md#repair-a-running-container-with-incorrect-published-ports) | `./scripts/recover.sh --dry-run --recreate web` |
+| Start missing or stopped services | `./scripts/recover.sh` |
 | Inspect services | `sudo docker compose ps` |
 | Back up | `./scripts/backup.sh` |
 | Apply a prepared release | `./scripts/update.sh` |
 | Restore | `./scripts/restore.sh backups/<archive>.tar.gz` |
+| [Enable optional systemd recovery](docs/RECOVERY.md#optional-systemd-boot-recovery) | `./scripts/boot-recovery.sh enable` |
+| [Preview automatic repair of missing port mappings](docs/RECOVERY.md#automatic-repair-of-missing-publications) | `./scripts/recover.sh --dry-run --repair-ports` |
+| [Preview migration to boot-time port repair](docs/RECOVERY.md#adopt-an-older-unit-and-enable-port-repair) | `./scripts/boot-recovery.sh migrate --dry-run --repair-ports` |
+| Test recovery immediately | `./scripts/boot-recovery.sh test` |
+| Inspect the boot unit | `./scripts/boot-recovery.sh status` |
+| Disable and remove the managed unit | `./scripts/boot-recovery.sh disable` |
 | Remove containers | `./scripts/uninstall.sh` |
 
 Backup and restore preserve credentials, host accounts and TLS state. Read [Configuration and maintenance](docs/CONFIGURATION.md) before changing the pinned version. Archives are private and contain secrets.

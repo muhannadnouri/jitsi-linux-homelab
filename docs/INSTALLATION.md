@@ -33,3 +33,10 @@ sudo docker compose logs --tail=60 web prosody jicofo jvb
 Run these commands from the project directory. If your account already has Docker access, `sudo` is optional. Membership in the Docker group grants root-equivalent access.
 
 If the public setup fails to start, check [Troubleshooting](TROUBLESHOOTING.md). Docker/Compose setup, root-owned package management and network reachability will vary by machine. Avoid starting another copy of this Compose project on the same host.
+
+After installation, run `./scripts/doctor.sh` and review [optional systemd boot recovery](RECOVERY.md#optional-systemd-boot-recovery).
+
+To opt in at install time, use `./scripts/install.sh --enable-boot-recovery`.
+On an existing deployment, use `./scripts/boot-recovery.sh enable` without
+reinstalling. Review the account prerequisites above the [enable and test
+commands](RECOVERY.md#optional-systemd-boot-recovery) first.

@@ -11,7 +11,7 @@ trap 'state_access rm -rf -- "$tmp"' EXIT
 project="$tmp/project"
 state="$tmp/state"
 mkdir -p "$project" "$state" "$tmp/bin"
-cp -r "$ROOT/scripts" "$project/"
+cp -R "$ROOT/scripts" "$project/"
 cp "$ROOT/compose.yaml" "$ROOT/.env.example" "$project/"
 printf '%s\n' "$real_docker" > "$state/real-docker"
 cat > "$tmp/bin/docker" <<'MOCK'
@@ -21,10 +21,31 @@ here=$(cd -- "$(dirname -- "$0")/.." && pwd)
 state="$here/state"
 if [[ ${1:-} == --host ]]; then shift 2; fi
 case "$1" in
-    info) exit 0 ;;
+    info) if [[ -f "$state/offline" ]]; then exit 1; fi; exit 0 ;;
     ps) if [[ -f "$state/exists" ]]; then echo abc; fi; exit 0 ;;
+    image)
+        if [[ -f "$state/retagged" ]]; then echo other-image; else echo saved-image; fi; exit 0 ;;
     inspect)
         case "$3" in
+            *config-hash*) echo "$(cat "$state/$4.hash") saved-image fixture:$4" ;;
+            *State.Status*)
+                if grep -Fxq "$4" "$state/running"; then echo 'running healthy 0 0'; else echo 'exited unchecked 1 1'; fi ;;
+            *State.Error*) echo 'cannot assign requested address SECRET_CANARY' ;;
+            *HostConfig.PortBindings*)
+                table='{"8000/tcp":[{"HostIp":"127.0.0.1","HostPort":"8000"}],"8443/tcp":[{"HostIp":"127.0.0.1","HostPort":"8443"}]}'
+                if [[ $4 == jvb ]]; then table='{"10000/udp":[{"HostIp":"127.0.0.1","HostPort":"10000"}]}'; fi
+                active=$table
+                if [[ -f "$state/drift-$4" ]]; then active='{}'; fi
+                if [[ -f "$state/transient" && $4 == web ]]; then active='{}'; rm "$state/transient"; fi
+                if [[ -f "$state/changed" ]]; then table='{}'; fi
+                if [[ -f "$state/invalid" ]]; then active='invalid'; fi
+                echo "[$active,$table]" ;;
+            *RestartPolicy*)
+                if [[ -f "$state/occupied" ]]; then
+                    echo '["other","","","/SECRET_OWNER","always",{"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8000"}]}]'
+                else
+                    echo '["","","","","no",{}]'
+                fi ;;
             *project.working_dir*) if [[ -f "$state/foreign" ]]; then echo /other; else echo "$here/project"; fi ;;
             *project.config_files*) echo "$here/project/compose.yaml" ;;
             *) printf '[{"com.docker.compose.project":"jitsi-linux-homelab","com.docker.compose.project.working_dir":"%s","com.docker.compose.service":"web"},{}]\n' "$here/project" ;;
@@ -38,9 +59,23 @@ args=("$@")
 while [[ "$1" == --* || "$1" == -f ]]; do shift 2; done
 case "$1" in
     config) exec "$(cat "$state/real-docker")" compose "${args[@]}" ;;
-    ps) if [[ "$*" == *'--status running'* && -f "$state/running" ]]; then cat "$state/running"; fi ;;
+    logs) echo 'acme error SECRET_CANARY' ;;
+    ps) if [[ ${2:-} == -aq ]]; then
+            if [[ ! -f "$state/missing-$3" ]]; then echo "$3"; fi
+        elif [[ "$*" == *'--status running'* && -f "$state/running" ]]; then cat "$state/running"; fi ;;
     pull) echo pull >> "$state/actions" ;;
-    up) touch "$state/exists"; printf '%s\n' web prosody jicofo jvb > "$state/running"; echo up >> "$state/actions" ;;
+    up) if [[ "$*" == *--force-recreate* ]]; then
+            echo "$*" >> "$state/recreated"
+            if [[ ! -f "$state/stuck" ]]; then
+                for arg in "$@"; do
+                    if [[ $arg == web || $arg == jvb ]]; then rm -f "$state/drift-$arg"; fi
+                done
+            fi
+        elif [[ "$*" == *--no-recreate* ]]; then
+            echo "$*" >> "$state/recovery"
+            rm -f "$state/missing-web"
+        fi
+        touch "$state/exists"; printf '%s\n' web prosody jicofo jvb > "$state/running"; echo up >> "$state/actions" ;;
     stop) : > "$state/running"; echo stop >> "$state/actions" ;;
     start) shift; printf '%s\n' "$@" > "$state/running"; echo start >> "$state/actions" ;;
     down) rm -f "$state/exists"; : > "$state/running"; echo down >> "$state/actions" ;;
@@ -68,6 +103,9 @@ first=$(sha256sum .env)
 ./scripts/install.sh
 [[ $(sha256sum .env) == "$first" ]]
 cp .env "$state/original.env"
+for service in web jvb; do
+    "$real_docker" compose config --hash "$service" | cut -d' ' -f2 > "$state/$service.hash"
+done
 # Missing service credentials on a deployed project must fail without rotation.
 sed -i '/^JVB_AUTH_PASSWORD=/d' .env
 missing=$(sha256sum .env)
@@ -169,6 +207,130 @@ touch "$state/foreign"
 if ./scripts/uninstall.sh; then echo 'Expected checkout collision failure' >&2; exit 1; fi
 rm "$state/foreign"
 [[ -f "$state/exists" ]]
+
+# Simulate a reachable frontend independently of CI host listeners.
+cat > "$tmp/bin/timeout" <<'MOCK'
+#!/usr/bin/env bash
+shift
+if [[ $3 == frontend ]]; then exit 0; fi
+exec "$@"
+MOCK
+chmod +x "$tmp/bin/timeout"
+sed -i '/^web$/d' "$state/running"
+if ./scripts/status.sh; then exit 1; fi
+./scripts/recover.sh --dry-run
+[[ ! -e "$state/recovery" ]]
+bundle=$(./scripts/diagnostics.sh)
+[[ $(stat -c %a "$bundle") == 600 && $(tar -tzf "$bundle") == report.txt ]]
+report=$(tar -xOzf "$bundle" report.txt)
+[[ $report == *'web exited'* && $report == *'Check address'* && $report != *SECRET_CANARY* ]]
+# Prevent a sudo fallback reaching the real CI daemon during the offline test.
+printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/sudo-offline"
+chmod +x "$tmp/bin/sudo-offline"
+for reason in conflict foreign offline; do
+    touch "$state/$reason"
+    if [[ $reason == offline ]]; then mv "$tmp/bin/sudo-offline" "$tmp/bin/sudo"; fi
+    if ./scripts/recover.sh; then exit 1; fi
+    rm "$state/$reason"
+    if [[ $reason == offline ]]; then rm "$tmp/bin/sudo"; fi
+done
+mv .env hidden.env
+if ./scripts/recover.sh; then exit 1; fi
+mv hidden.env .env
+[[ ! -e "$state/recovery" ]]
+./scripts/recover.sh
+./scripts/recover.sh
+touch "$state/missing-web"
+./scripts/recover.sh --boot
+[[ $(wc -l < "$state/recovery") == 2 ]]
+[[ $(grep -Fxc 'up -d --no-deps --no-recreate --pull never --no-build web' "$state/recovery") == 2 ]]
+[[ $(sha256sum .env) == "$first" ]]
+./scripts/doctor.sh
+# Targeted repair requires a verified mismatch, an explicit service and free ports.
+reject_repair() {
+    if ./scripts/recover.sh "$@"; then echo "Unexpected repair success: $*" >&2; exit 1; fi
+    [[ ! -e "$state/recreated" ]]
+}
+reject_repair --recreate web
+reject_repair --recreate prosody
+touch "$state/drift-web"
+reject_repair
+reject_repair --boot
+reject_repair --boot --recreate web
+reject_repair --recreate jvb
+for reason in invalid conflict occupied; do
+    touch "$state/$reason"
+    reject_repair --recreate web
+    rm "$state/$reason"
+done
+touch "$state/occupied"
+bundle=$(./scripts/diagnostics.sh 2>"$state/local")
+grep -F 'SECRET_OWNER' "$state/local"
+report=$(tar -xOzf "$bundle" report.txt)
+[[ $report == *'Current conflict'* && $report == *'restart policy always'* && $report != *SECRET* ]]
+rm "$state/occupied"
+plan=$(./scripts/recover.sh --dry-run --recreate web)
+[[ $plan == *'TCP 8000'* && $plan == *'TCP 8443'* && ! -e "$state/recreated" ]]
+./scripts/recover.sh --recreate web
+touch "$state/drift-jvb"
+./scripts/recover.sh --recreate jvb
+[[ $(cat "$state/recreated") == $'up -d --no-deps --force-recreate --pull never --no-build web\nup -d --no-deps --force-recreate --pull never --no-build jvb' ]]
+[[ $(sha256sum .env) == "$first" ]]
+
+# Reproduce both stopped services starting without active publications.
+mv "$state/recreated" "$state/manual"
+printf '%s\n' prosody jicofo > "$state/running"
+touch "$state/drift-web" "$state/drift-jvb"
+./scripts/recover.sh --boot --repair-ports
+[[ $(cat "$state/recreated") == 'up -d --no-deps --force-recreate --pull never --no-build web jvb' ]]
+mv "$state/recreated" "$state/auto"
+./scripts/recover.sh --repair-ports
+touch "$state/transient"
+./scripts/recover.sh --repair-ports
+touch "$state/drift-web"
+./scripts/recover.sh --dry-run --repair-ports
+reject_repair --repair-ports --recreate web
+# A pending non-port edit or a changed local image must not ride along on a boot repair.
+printf '\nENABLE_HTTP_REDIRECT=1\n' >> .env
+reject_repair --repair-ports --dry-run
+cp "$state/original.env" .env
+touch "$state/retagged"
+reject_repair --repair-ports
+rm "$state/retagged"
+for reason in changed occupied invalid; do
+    touch "$state/$reason"
+    reject_repair --repair-ports
+    rm "$state/$reason"
+done
+touch "$state/stuck"
+if ./scripts/recover.sh --repair-ports; then exit 1; fi
+[[ $(cat "$state/recreated") == 'up -d --no-deps --force-recreate --pull never --no-build web' ]]
+rm "$state/stuck" "$state/drift-web"
+[[ $(sha256sum .env) == "$first" ]]
+
+# Exercise the actual installer handoff without giving tests access to systemd.
+# Only the disposable fixture has its systemd helper replaced.
+cat > scripts/boot.py <<'PYBOOT'
+from pathlib import Path
+import sys
+Path("../state/boot-actions").open("a").write(sys.argv[1] + "\n")
+PYBOOT
+if ./scripts/boot-recovery.sh typo; then exit 1; fi
+if ./scripts/install.sh --unknown; then exit 1; fi
+./scripts/boot-recovery.sh status
+if ((EUID == 1000)); then
+    ./scripts/install.sh --enable-boot-recovery
+    touch "$state/offline"
+    if ./scripts/boot-recovery.sh enable; then exit 1; fi
+    rm "$state/offline"
+    [[ $(cat "$state/boot-actions") == $'status\nenable' ]]
+else
+    if ./scripts/install.sh --enable-boot-recovery; then exit 1; fi
+    [[ $(cat "$state/boot-actions") == status ]]
+fi
+[[ $(sha256sum .env) == "$first" ]]
+
+rm "$tmp/bin/timeout"
 
 # Simulate Prosody and certificate data; capture the exact running subset.
 printf 'account\n' | state_access tee config/storage/prosody/account >/dev/null

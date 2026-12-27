@@ -6,6 +6,19 @@ name: jitsi-linux-homelab
 services:
     # Frontend
     web:
+        healthcheck:
+            test:
+              - CMD-SHELL
+              - >-
+                if [ "$${DISABLE_HTTPS:-0}" = 1 ]; then
+                  curl -fsS --max-time 4 -o /dev/null http://127.0.0.1:8000/;
+                else
+                  curl -kfsS --max-time 4 -o /dev/null https://127.0.0.1:8443/;
+                fi
+            interval: 15s
+            timeout: 6s
+            retries: 4
+            start_period: 45s
         image: ghcr.io/jitsi/web:stable-11509-2
         restart: ${RESTART_POLICY:-unless-stopped}
         read_only: true
@@ -220,6 +233,15 @@ services:
 
     # XMPP server
     prosody:
+        healthcheck:
+            test:
+              - CMD-SHELL
+              - >-
+                curl -fsS --max-time 4 -o /dev/null "http://127.0.0.1:$${PROSODY_HTTP_PORT:-5280}/health"
+            interval: 15s
+            timeout: 6s
+            retries: 4
+            start_period: 45s
         image: ghcr.io/jitsi/prosody:stable-11509-2
         restart: ${RESTART_POLICY:-unless-stopped}
         read_only: true
@@ -384,6 +406,15 @@ services:
 
     # Focus component
     jicofo:
+        healthcheck:
+            test:
+              - CMD-SHELL
+              - >-
+                curl -fsS --max-time 4 -o /dev/null http://127.0.0.1:8888/metrics
+            interval: 15s
+            timeout: 6s
+            retries: 4
+            start_period: 45s
         image: ghcr.io/jitsi/jicofo:stable-11509-2
         restart: ${RESTART_POLICY:-unless-stopped}
         read_only: true
@@ -488,6 +519,15 @@ services:
 
     # Video bridge
     jvb:
+        healthcheck:
+            test:
+              - CMD-SHELL
+              - >-
+                curl -fsS --max-time 4 -o /dev/null http://127.0.0.1:8080/about/health
+            interval: 15s
+            timeout: 6s
+            retries: 4
+            start_period: 45s
         image: ghcr.io/jitsi/jvb:stable-11509-2
         restart: ${RESTART_POLICY:-unless-stopped}
         read_only: true

@@ -19,7 +19,7 @@ state_command() {
     if (( EUID == 1000 || EUID == 0 )); then "$@"; else as_root "$@"; fi
 }
 
-# Serialize install, update, backup, restore and uninstall against the same checkout.
+# Serialize install, update, recovery, backup, restore and uninstall against the same checkout.
 # The file is retained so all processes lock the same inode.
 lock_project() {
     [[ ! -L .jitsi.lock ]] || fail 'Project lock is a symbolic link.'
@@ -103,14 +103,16 @@ prepare_storage() {
 # Inspect container bindings as well as host listeners, excluding this project's own services.
 check_ports() {
     local ids bindings
-    ids=$(engine ps -q)
+    ids=$(engine ps -q) || return 1
     bindings=''
     if [[ -n "$ids" ]]; then
         local -a containers
         readarray -t containers <<< "$ids"
-        bindings=$(engine inspect --format '[{{json .Config.Labels}},{{json .NetworkSettings.Ports}}]' "${containers[@]}")
+        # Keep unrelated labels out of process arguments and support reports.
+        local fields='[{{json (index .Config.Labels "com.docker.compose.project")}},{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},{{json (index .Config.Labels "com.docker.compose.service")}},{{json .Name}},{{json .HostConfig.RestartPolicy.Name}},{{json .NetworkSettings.Ports}}]'
+        bindings=$(engine inspect --format "$fields" "${containers[@]}") || return 1
     fi
-    compose config --format json | python3 scripts/project.py ports "$ROOT" "$bindings"
+    compose config --format json | python3 scripts/project.py ports "$ROOT" 3<<< "$bindings"
 }
 
 # Archives contain service credentials, TLS private keys and host account data.
@@ -154,7 +156,7 @@ backup_project() (
     printf 'Backup created: %s\n' "$archive"
 )
 
-# Compose --wait verifies startup state; an actual WebRTC meeting is still a manual check.
+# Compose --wait verifies internal health checks; an actual WebRTC meeting is still a manual check.
 start_project() {
     check_ports
     compose pull

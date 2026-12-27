@@ -22,5 +22,14 @@ jobs:
           assert {m[1] for m in matches} == {"web", "prosody", "jicofo", "jvb"}
           assert len({m[2] for m in matches}) == 1
           '
+      - name: Network and TLS probe tests
+        run: PYTHONPATH=scripts python3 tests/test_probes.py
+      - name: Boot recovery manager and rendered systemd unit
+        run: |
+          PYTHONPATH=scripts python3 tests/test_boot.py
+          PYTHONPATH=scripts python3 -c 'import boot, getpass; print(boot.render(boot.ROOT, getpass.getuser()), end="")' > "$RUNNER_TEMP/jitsi-homelab.service"
+          systemd-analyze verify "$RUNNER_TEMP/jitsi-homelab.service"
+          PYTHONPATH=scripts python3 -c 'import boot, getpass; print(boot.render(boot.ROOT, getpass.getuser(), repair=True), end="")' > "$RUNNER_TEMP/jitsi-homelab.service"
+          systemd-analyze verify "$RUNNER_TEMP/jitsi-homelab.service"
       - name: Installer and maintenance regression checks
         run: bash tests/run.sh
