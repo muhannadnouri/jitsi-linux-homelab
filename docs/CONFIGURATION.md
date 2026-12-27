@@ -85,3 +85,7 @@ The shell scripts share a project lock and explicitly select the local Docker so
 The media bridge is separate from HTTPS signaling. In particular, an IPv6 public binding requires an IPv6-enabled Docker bridge because upstream JVB derives its internal IPv6 candidate address from the container's routing table. A shared web proxy does not replace the UDP route.
 
 The archive helper allows regular files and directories only and stages restores before stopping services. Backup and restore retention are local by design: the operator controls off-host copying and permanent data deletion. Review archive and credential-handling changes with the supplied failure-path tests.
+
+## Deployment recovery
+
+See [recovery](RECOVERY.md) for diagnosis, safe startup, adoption of health checks on existing containers and disabling the optional boot unit before maintenance.

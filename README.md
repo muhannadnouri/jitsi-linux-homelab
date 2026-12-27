@@ -135,8 +135,15 @@ See [Networking](docs/NETWORKING.md) for exact configurations.
 
 ## Maintenance
 
+If HTTP and HTTPS refuse connections after reboot, start with [recovery and optional boot automation](docs/RECOVERY.md). Collect diagnostics before restarting services.
+
 | Task | Command |
 |---|---|
+| Check local services and ports | `./scripts/status.sh` |
+| Diagnose startup and connectivity | `./scripts/doctor.sh` |
+| Save a private support report | `./scripts/diagnostics.sh` |
+| Preview recovery | `./scripts/recover.sh --dry-run` |
+| Start missing or stopped services | `./scripts/recover.sh` |
 | Inspect services | `sudo docker compose ps` |
 | Back up | `./scripts/backup.sh` |
 | Apply a prepared release | `./scripts/update.sh` |

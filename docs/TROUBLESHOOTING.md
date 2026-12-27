@@ -1,11 +1,13 @@
 # Troubleshooting
 
+If HTTP and HTTPS both refuse connections after a reboot, [check all four services and preview recovery](RECOVERY.md) before changing anything.
+
 ## Quick checks
 
 From the project directory:
 
 ```bash
-sudo docker compose ps
+sudo docker compose ps -a
 sudo docker compose logs --tail=80 web prosody jicofo jvb
 sudo ss -lntup
 ```
@@ -64,6 +66,8 @@ Visit `http://jitsi.example.com/probe.txt` from a separate IPv6-capable network.
 If the probe succeeds on LAN but fails externally, check the router's actual rule for the server's non-temporary address. Some routers populate their destination dropdown from recently seen client addresses. See the [IPv6 networking guide](IPV6-QUICK-START.md) for selecting the correct address. For dedicated servers managed by NetworkManager, disabling temporary addresses in the server's wired profile and reapplying it can help; reconnect only that machine if its router registration remains stale.
 
 ## Acceptance checklist
+
+Include the [reboot acceptance test](RECOVERY.md#reboot-acceptance-test) during scheduled maintenance.
 
 Use a test room and fictional account names. From the machine where Jitsi is actually deployed:
 
