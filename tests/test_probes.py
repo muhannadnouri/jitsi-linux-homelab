@@ -2,10 +2,11 @@
 import io
 import ssl
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 import probes
+import project
 
 
 def services(address="127.0.0.1", **env):
@@ -50,8 +51,39 @@ class ProbeTests(unittest.TestCase):
             self.assertTrue(probes.addresses(services(address)))
             bind.assert_called_with((address, 0))
 
-    def test_missing_publication(self):
-        self.assertFalse(probes.published(services(), "web", {}))
+    def test_missing_publications(self):
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertFalse(probes.published(services("2001:db8::2"), "web", {}, {}))
+        self.assertIn("IPv6 TCP 80 -> 8000", output.getvalue())
+        self.assertIn("IPv6 TCP 443 -> 8443", output.getvalue())
+
+    def test_active_and_saved_differ(self):
+        bindings = {f"{target}/tcp": [{"HostIp": "2001:db8:0::2", "HostPort": port}]
+                    for target, port in ((8000, "80"), (8443, "443"))}
+        model = services("2001:db8::2")
+        self.assertTrue(probes.published(model, "web", bindings, bindings))
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertFalse(probes.published(model, "web", None, bindings))
+        self.assertIn("container config=matches, active=missing", output.getvalue())
+        extra = dict(bindings, **{"9000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "9000"}]})
+        self.assertFalse(probes.published(model, "web", extra, bindings))
+
+    @patch("project.subprocess.check_output")
+    def test_conflicting_process_is_local_only(self, ss):
+        ss.side_effect = ['LISTEN 0 128 [::]:443 [::]:* users:(("nginx",pid=1234,fd=7))', ""]
+        with redirect_stdout(io.StringIO()) as report, redirect_stderr(io.StringIO()) as local:
+            with self.assertRaises(ValueError):
+                project.preflight({"services": services("2001:db8::1")}, "/test", "")
+        self.assertIn("Current conflict web IPv6 TCP 443", report.getvalue())
+        self.assertNotIn("nginx", report.getvalue())
+        self.assertIn("nginx", local.getvalue())
+        self.assertIn("PID 1234", local.getvalue())
+
+    def test_history_hides_address(self):
+        with redirect_stdout(io.StringIO()) as output:
+            probes.hints("Bind for [2001:db8::2]:443 failed: port is already allocated")
+        self.assertIn("Historical bind error IPv6 port 443", output.getvalue())
+        self.assertNotIn("2001:db8", output.getvalue())
 
 
 if __name__ == "__main__":

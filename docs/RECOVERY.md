@@ -58,7 +58,7 @@ binds are tested through loopback. JVB port publication does not test media.
 ./scripts/doctor.sh
 ```
 
-Recovery takes the maintenance lock, validates ownership and configuration,
+Default recovery takes the maintenance lock, validates ownership and configuration,
 checks storage, addresses and port conflicts, then starts stopped services
 and creates missing ones from cached images. It also starts intentionally
 stopped services. It leaves running containers alone, including unhealthy
@@ -75,6 +75,55 @@ then `./scripts/install.sh`. The installer pulls pinned images. Compose
 waits for the local Nginx page, Prosody health, Jicofo metrics and JVB health.
 These checks publish no additional ports. A failing health check alone
 does not trigger Docker's restart policy. Always test a three-person call.
+
+## Repair a running container with incorrect published ports
+
+Start with `./scripts/doctor.sh`. Each line compares a Compose host port and
+container target against Docker's saved creation settings
+(`HostConfig.PortBindings`) and the current publication
+(`NetworkSettings.Ports`). For example:
+
+```text
+FAIL web IPv6 TCP 80 -> 8000 container config=matches, active=missing
+OK web IPv6 TCP 443 -> 8443 container config=matches, active=matches
+```
+
+The first line means Docker was asked to publish port 80 but the active
+table lacks that binding. A difference in the saved settings can also
+mean someone edited the deployment. Check the current branch, manifest
+and private settings before applying them. If everything matches and the
+site is working, leave it running.
+
+Historical hints describe earlier errors. A current conflict means another
+container or host listener is using a required port now. Doctor prints the
+Docker owner and restart policy or visible host process and PID locally.
+Names and PIDs go to stderr and stay out of support archives. Use
+`sudo ss -lntup` when process details are hidden. A policy of `always`
+can bring a competing service back at boot. Resolve ownership or adjust
+the deployment before retrying. The scripts never stop another application.
+
+If the **active** mapping differs, preview repair for that one service:
+
+```bash
+./scripts/recover.sh --dry-run --recreate web
+```
+
+Schedule a maintenance window, check your backup and verify the configured
+image is cached. Replacing web can interrupt signaling. Replacing JVB
+interrupts media. The command applies all current settings for the selected
+service and discards its old container layer. Persistent bind mounts remain.
+
+```bash
+./scripts/recover.sh --recreate web
+./scripts/doctor.sh
+```
+
+Substitute `jvb` for a JVB UDP mismatch. Each invocation checks the live
+state again. Matching services, inspection errors and active conflicts
+block replacement. Ordinary and boot recovery never recreate running
+services. Repair only one service at a time. If another fault remains,
+the final deployment check can still fail after a successful replacement.
+Check external HTTP and HTTPS and complete a three-client call.
 
 ## Optional systemd boot recovery
 

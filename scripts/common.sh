@@ -103,14 +103,16 @@ prepare_storage() {
 # Inspect container bindings as well as host listeners, excluding this project's own services.
 check_ports() {
     local ids bindings
-    ids=$(engine ps -q)
+    ids=$(engine ps -q) || return 1
     bindings=''
     if [[ -n "$ids" ]]; then
         local -a containers
         readarray -t containers <<< "$ids"
-        bindings=$(engine inspect --format '[{{json .Config.Labels}},{{json .NetworkSettings.Ports}}]' "${containers[@]}")
+        # Keep unrelated labels out of process arguments and support reports.
+        local fields='[{{json (index .Config.Labels "com.docker.compose.project")}},{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},{{json (index .Config.Labels "com.docker.compose.service")}},{{json .Name}},{{json .HostConfig.RestartPolicy.Name}},{{json .NetworkSettings.Ports}}]'
+        bindings=$(engine inspect --format "$fields" "${containers[@]}") || return 1
     fi
-    compose config --format json | python3 scripts/project.py ports "$ROOT" "$bindings"
+    compose config --format json | python3 scripts/project.py ports "$ROOT" 3<<< "$bindings"
 }
 
 # Archives contain service credentials, TLS private keys and host account data.

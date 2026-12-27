@@ -26,6 +26,7 @@ probe() {
 inventory() {
     local name id details state health restarts code bindings
     pending=()
+    mismatches=()
     blocked=0
     # shellcheck disable=SC2034 # read by recover.sh
     found=0
@@ -51,9 +52,16 @@ inventory() {
             *) blocked=1 ;;
         esac
         if [[ $state == running && ( $name == web || $name == jvb ) ]]; then
-            bindings=$(engine inspect --format '{{json .NetworkSettings.Ports}}' "$id") ||
+            bindings=$(engine inspect --format '[{{json .NetworkSettings.Ports}},{{json .HostConfig.PortBindings}}]' "$id") ||
                 fail 'Cannot inspect published ports.'
-            probe published "$name" "$bindings" || blocked=1
+            if probe published "$name" "$bindings"; then
+                :
+            elif [[ $? == 3 ]]; then
+                mismatches+=("$name")
+                echo "Review the mapping and preview with ./scripts/recover.sh --dry-run --recreate $name"
+            else
+                fail 'Could not verify Docker mappings. No repair authorized.'
+            fi
         fi
         if [[ $state != running ]]; then
             engine inspect --format '{{.State.Error}}' "$id" | python3 scripts/probes.py hints
@@ -66,7 +74,7 @@ report() {
     open_deployment
     echo 'OK Docker, Compose, checkout and configuration'
     inventory
-    if ((blocked || ${#pending[@]})); then failed=1; fi
+    if ((blocked || ${#pending[@]} || ${#mismatches[@]})); then failed=1; fi
     if ! probe addresses; then
         echo 'FAIL Check WEB_BIND_ADDRESS and MEDIA_BIND_ADDRESS against ip -br address'
         failed=1
@@ -76,7 +84,12 @@ report() {
     fi
     if [[ $1 == doctor ]]; then
         if ! probe storage; then echo 'FAIL Check config mounts and UID/GID 1000 permissions'; failed=1; fi
-        if ! check_ports 2>/dev/null; then echo 'FAIL Check port conflicts with ss -lntup and docker ps'; failed=1; fi
+        if check_ports; then
+            echo 'OK No current conflict detected on configured ports'
+        else
+            echo 'FAIL Resolve conflicts or inspection errors before recovery. Check sudo ss -lntup and docker ps.'
+            failed=1
+        fi
         probe dns || echo 'WARN Check PUBLIC_URL DNS records'
         systemctl is-enabled --quiet docker 2>/dev/null || echo 'WARN Check Docker boot enablement'
         df -Pk . | awk 'END {print "Available KiB:", $4+0}'

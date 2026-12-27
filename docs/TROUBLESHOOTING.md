@@ -16,6 +16,7 @@ Logs may contain network addresses, names or meeting details. Redact before shar
 
 | Symptom | Check |
 |---|---|
+| Running web or JVB with missing or different active port mappings | [Check conflicts and preview targeted recreation](RECOVERY.md#repair-a-running-container-with-incorrect-published-ports) |
 | Installer cannot access Docker | Engine is running; correct local socket access; Compose plugin is available |
 | Installer reports a port in use | Check existing listeners and containers; adjust this project's bind addresses or use the shared proxy setup |
 | Docker fails to bind a `fe80:` IPv6 address, or the installer rejects a link-local address | Run `ip -6 address show scope global`; set both bind addresses and the advertised media address to a routable IP assigned to the server. Correct the AAAA record, router and firewall rules. |

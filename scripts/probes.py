@@ -23,17 +23,49 @@ def storage(services):
     return True
 
 
-def published(services, name, bindings):
-    for service, protocol, address, port, target in configured_ports(services):
-        if service != name:
+def mappings(bindings):
+    """Normalize Docker's host bindings, ignoring unexposed container ports."""
+    if bindings is None:
+        return set()
+    if not isinstance(bindings, dict):
+        raise ValueError("Invalid port table")
+    result = set()
+    for key, entries in bindings.items():
+        if not entries:
             continue
-        mappings = bindings.get(f"{target}/{protocol}") or []
-        if not any(int(item["HostPort"]) == port and
-                   ipaddress.ip_address(item["HostIp"]) == ipaddress.ip_address(address)
-                   for item in mappings):
-            print("FAIL", name, protocol, port, "publication differs from configuration")
-            return False
-    return True
+        target, protocol = key.split("/")
+        if protocol not in {"tcp", "udp", "sctp"}:
+            raise ValueError("Invalid protocol")
+        for item in entries:
+            address = ipaddress.ip_address(item["HostIp"] or "0.0.0.0")
+            result.add((int(target), protocol, address, int(item["HostPort"])))
+    return result
+
+
+def published(services, name, active, configured):
+    expected = {(target, proto, ipaddress.ip_address(address), port)
+                for service, proto, address, port, target in configured_ports(services)
+                if service == name}
+    actual = mappings(active)
+    requested = mappings(configured)
+    for target, proto, address, port in sorted(expected, key=str):
+        entry = target, proto, address, port
+        def describe(table):
+            if entry in table:
+                return "matches"
+            if any(row[:2] == entry[:2] for row in table):
+                return "different bind or port"
+            return "missing"
+
+        print("OK" if entry in actual else "FAIL", name, f"IPv{address.version}",
+              f"{proto.upper()} {port} -> {target}",
+              f"container config={describe(requested)}, active={describe(actual)}")
+    for target, proto, address, port in sorted(actual - expected, key=str):
+        print("FAIL", name, "unexpected active mapping", f"IPv{address.version}",
+              f"{proto.upper()} {port} -> {target}")
+    if requested != expected:
+        print("WARN", name, "Docker creation settings differ from Compose. Review configuration changes.")
+    return actual == expected
 
 
 def addresses(services):
@@ -124,7 +156,16 @@ def hints(text):
         ("no space left", "Check free disk space"),
     ):
         if re.search(pattern, text, re.I):
-            print("Recent log hint:", advice)
+            print("Historical hint:", advice)
+    # Only report the numeric host port from recognizable Docker bind errors.
+    for match in re.finditer(
+            r"(?:bind for|failed to bind host port(?: for)?|listen (?:tcp|udp)6?) "
+            r"(\[[0-9a-f:]+\]|[0-9.]+):(\d{1,5})\b", text, re.I):
+        try:
+            address = ipaddress.ip_address(match[1].strip("[]"))
+        except ValueError:
+            continue
+        print("Historical bind error", f"IPv{address.version}", "port", int(match[2]))
 
 
 if __name__ == "__main__":
@@ -135,7 +176,9 @@ if __name__ == "__main__":
         else:
             services = json.load(sys.stdin)["services"]
             if action == "published":
-                sys.exit(0 if published(services, sys.argv[2], json.loads(sys.argv[3])) else 1)
+                active, configured = json.loads(sys.argv[3])
+                # Only a completed comparison can authorize a targeted repair.
+                sys.exit(0 if published(services, sys.argv[2], active, configured) else 3)
             checks = {"storage": storage, "addresses": addresses, "dns": dns, "frontend": frontend}
             sys.exit(0 if checks[action](services) else 1)
     except (OSError, ValueError, KeyError, TypeError):

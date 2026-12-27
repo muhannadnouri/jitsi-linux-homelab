@@ -143,6 +143,7 @@ If HTTP and HTTPS refuse connections after reboot, start with [recovery and opti
 | Diagnose startup and connectivity | `./scripts/doctor.sh` |
 | Save a private support report | `./scripts/diagnostics.sh` |
 | Preview recovery | `./scripts/recover.sh --dry-run` |
+| [Preview repair of a running web container with incorrect ports](docs/RECOVERY.md#repair-a-running-container-with-incorrect-published-ports) | `./scripts/recover.sh --dry-run --recreate web` |
 | Start missing or stopped services | `./scripts/recover.sh` |
 | Inspect services | `sudo docker compose ps` |
 | Back up | `./scripts/backup.sh` |

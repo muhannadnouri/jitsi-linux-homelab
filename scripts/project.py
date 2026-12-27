@@ -182,37 +182,51 @@ def overlapping(a, b):
 
 
 def preflight(config, root, containers):
-    """Detect conflicts with Docker NAT bindings and host sockets before changing containers.
-
-    A listener already owned by the same service is expected during an idempotent rerun.
-    Only labels identifying this exact checkout count as ownership.
-    """
+    """Compare every published host port. Owner identifiers stay on local stderr."""
     current = []
     for line in containers.splitlines():
-        labels, bindings = json.loads(line)
-        labels = labels or {}
-        own = labels.get("com.docker.compose.project.working_dir") == str(root) and labels.get("com.docker.compose.project") == "jitsi-linux-homelab"
+        if not line.strip():
+            continue
+        project, directory, service, name, policy, bindings = json.loads(line)
+        own = directory == str(root) and project == "jitsi-linux-homelab"
         for target, published in (bindings or {}).items():
             for binding in published or []:
-                if not binding["HostPort"]:
-                    continue
-                current.append((target.split("/")[1], binding["HostIp"], int(binding["HostPort"]), own,
-                                labels.get("com.docker.compose.service")))
+                if binding["HostPort"]:
+                    current.append((target.split("/")[1], binding["HostIp"], int(binding["HostPort"]),
+                                    service if own else None, name, policy))
     sockets = []
     for protocol, flag in (("tcp", "-ltn"), ("udp", "-lun")):
-        for line in subprocess.check_output(["ss", "-H", flag], text=True).splitlines():
+        command = ["ss", "-H", flag, "-p"]
+        lines = subprocess.check_output(command, text=True)
+        for line in lines.splitlines():
             address, port = line.split()[3].rsplit(":", 1)
             if port.isdigit():
-                sockets.append((protocol, address.strip("[]").split("%")[0], int(port)))
+                owners = re.findall(r'"([\w.+-]+)",pid=(\d+)', line)
+                sockets.append((protocol, address.strip("[]").split("%")[0], int(port), owners))
+    conflicts = False
     for service, protocol, address, port, _ in configured_ports(config["services"]):
-        own = False
-        for used_proto, used_address, used_port, managed, used_service in current:
-            if (used_proto, used_port) == (protocol, port) and overlapping(address, used_address):
-                require(managed and used_service == service, f"Port {address}:{port}/{protocol} is used by another container.")
-                own = True
-        if not own:
-            require(not any((p, n) == (protocol, port) and overlapping(address, a) for p, a, n in sockets),
-                    f"Port {address}:{port}/{protocol} is already in use.")
+        label = f"{service} IPv{ipaddress.ip_address(address).version} {protocol.upper()} {port}"
+        docker_binding = False
+        for proto, ip, number, owner, name, policy in current:
+            if (proto, number) != (protocol, port) or not overlapping(address, ip):
+                continue
+            docker_binding = True
+            if owner != service:
+                conflicts = True
+                restart = policy if policy in {"always", "unless-stopped", "on-failure"} else "no"
+                print("FAIL Current conflict", label, "another container, restart policy", restart)
+                print("Local Docker owner", label, ascii(name), file=sys.stderr)
+        if docker_binding:
+            continue  # docker-proxy may implement the publication we just checked.
+        for proto, ip, number, owners in sockets:
+            if (proto, number) == (protocol, port) and overlapping(address, ip):
+                conflicts = True
+                print("FAIL Current conflict", label, "host listener")
+                for process, pid in owners:
+                    print("Local listener", label, ascii(process), "PID", pid, file=sys.stderr)
+                if not owners:
+                    print("Owner unavailable. Check sudo ss -lntup locally.")
+    require(not conflicts, "Resolve current port conflicts before starting or recreating services.")
 
 
 def main():
@@ -228,7 +242,8 @@ def main():
         for path in mounts(config["services"], root):
             print(path)
     elif command == "ports":
-        preflight(config, root, args[0])
+        with os.fdopen(3) as bindings:
+            preflight(config, root, bindings.read())
     else:
         raise ValueError("Unknown project command.")
 

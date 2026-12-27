@@ -28,8 +28,19 @@ case "$1" in
             *State.Status*)
                 if grep -Fxq "$4" "$state/running"; then echo 'running healthy 0 0'; else echo 'exited unchecked 1 1'; fi ;;
             *State.Error*) echo 'cannot assign requested address SECRET_CANARY' ;;
-            '{{json .NetworkSettings.Ports}}')
-                echo '{"8000/tcp":[{"HostIp":"127.0.0.1","HostPort":"8000"}],"8443/tcp":[{"HostIp":"127.0.0.1","HostPort":"8443"}],"10000/udp":[{"HostIp":"127.0.0.1","HostPort":"10000"}]}' ;;
+            *HostConfig.PortBindings*)
+                table='{"8000/tcp":[{"HostIp":"127.0.0.1","HostPort":"8000"}],"8443/tcp":[{"HostIp":"127.0.0.1","HostPort":"8443"}]}'
+                if [[ $4 == jvb ]]; then table='{"10000/udp":[{"HostIp":"127.0.0.1","HostPort":"10000"}]}'; fi
+                active=$table
+                if [[ -f "$state/drift-$4" ]]; then active='{}'; fi
+                if [[ -f "$state/invalid" ]]; then active='invalid'; fi
+                echo "[$active,$table]" ;;
+            *RestartPolicy*)
+                if [[ -f "$state/occupied" ]]; then
+                    echo '["other","","","/SECRET_OWNER","always",{"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8000"}]}]'
+                else
+                    echo '["","","","","no",{}]'
+                fi ;;
             *project.working_dir*) if [[ -f "$state/foreign" ]]; then echo /other; else echo "$here/project"; fi ;;
             *project.config_files*) echo "$here/project/compose.yaml" ;;
             *) printf '[{"com.docker.compose.project":"jitsi-linux-homelab","com.docker.compose.project.working_dir":"%s","com.docker.compose.service":"web"},{}]\n' "$here/project" ;;
@@ -48,7 +59,10 @@ case "$1" in
             if [[ ! -f "$state/missing-$3" ]]; then echo "$3"; fi
         elif [[ "$*" == *'--status running'* && -f "$state/running" ]]; then cat "$state/running"; fi ;;
     pull) echo pull >> "$state/actions" ;;
-    up) if [[ "$*" == *--no-recreate* ]]; then
+    up) if [[ "$*" == *--force-recreate* ]]; then
+            echo "$*" >> "$state/recreated"
+            rm -f "$state/drift-${!#}"
+        elif [[ "$*" == *--no-recreate* ]]; then
             echo "$*" >> "$state/recovery"
             rm -f "$state/missing-web"
         fi
@@ -220,6 +234,36 @@ touch "$state/missing-web"
 [[ $(grep -Fxc 'up -d --no-deps --no-recreate --pull never --no-build web' "$state/recovery") == 2 ]]
 [[ $(sha256sum .env) == "$first" ]]
 ./scripts/doctor.sh
+# Targeted repair requires a verified mismatch, an explicit service and free ports.
+reject_repair() {
+    if ./scripts/recover.sh "$@"; then echo "Unexpected repair success: $*" >&2; exit 1; fi
+    [[ ! -e "$state/recreated" ]]
+}
+reject_repair --recreate web
+reject_repair --recreate prosody
+touch "$state/drift-web"
+reject_repair
+reject_repair --boot
+reject_repair --boot --recreate web
+reject_repair --recreate jvb
+for reason in invalid conflict occupied; do
+    touch "$state/$reason"
+    reject_repair --recreate web
+    rm "$state/$reason"
+done
+touch "$state/occupied"
+bundle=$(./scripts/diagnostics.sh 2>"$state/local")
+grep -F 'SECRET_OWNER' "$state/local"
+report=$(tar -xOzf "$bundle" report.txt)
+[[ $report == *'Current conflict'* && $report == *'restart policy always'* && $report != *SECRET* ]]
+rm "$state/occupied"
+plan=$(./scripts/recover.sh --dry-run --recreate web)
+[[ $plan == *'TCP 8000'* && $plan == *'TCP 8443'* && ! -e "$state/recreated" ]]
+./scripts/recover.sh --recreate web
+touch "$state/drift-jvb"
+./scripts/recover.sh --recreate jvb
+[[ $(cat "$state/recreated") == $'up -d --no-deps --force-recreate --pull never --no-build web\nup -d --no-deps --force-recreate --pull never --no-build jvb' ]]
+[[ $(sha256sum .env) == "$first" ]]
 rm "$tmp/bin/timeout"
 
 # Simulate Prosody and certificate data; capture the exact running subset.
