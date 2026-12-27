@@ -120,10 +120,45 @@ service and discards its old container layer. Persistent bind mounts remain.
 
 Substitute `jvb` for a JVB UDP mismatch. Each invocation checks the live
 state again. Matching services, inspection errors and active conflicts
-block replacement. Ordinary and boot recovery never recreate running
-services. Repair only one service at a time. If another fault remains,
+block replacement. The explicit `--recreate` option targets just one service. If another fault remains,
 the final deployment check can still fail after a successful replacement.
 Check external HTTP and HTTPS and complete a three-client call.
+
+## Automatic repair of missing publications
+
+Use this mode when the container starts successfully but Docker still
+reports missing active host ports. It can interrupt meetings. Review the
+current configuration and verify your backup and cached images first.
+
+```bash
+./scripts/recover.sh --dry-run --repair-ports
+./scripts/recover.sh --repair-ports
+./scripts/doctor.sh
+```
+
+The preview lists current candidates. It cannot predict which mappings
+will be missing after starting a stopped container. A real run checks
+again after startup, including when both web and JVB exited at boot.
+
+- Only running web and JVB containers qualify. Docker's saved publications
+  must exactly match Compose. Active bindings must be a strict subset of
+  the expected ones. A different address or port, an extra publication
+  or an inspection failure blocks automatic replacement.
+- Recovery requires three identical observations of affected container
+  IDs and mappings, with up to five rechecks three seconds apart. A
+  mapping that returns during this period needs no repair.
+- The script rechecks project ownership, configuration, storage, host
+  addresses and conflicts, then makes at most one Compose recreation
+  attempt per invocation for the affected services together. It uses
+  cached images, preserves persistent mounts and skips dependencies.
+  As with manual recreation, all current service settings apply.
+- If the final checks fail, inspect doctor output and the journal before
+  trying again. The command exits nonzero if any service still needs
+  attention, even if another service was repaired successfully.
+
+Plain recovery and existing boot units retain their original policy.
+The flag authorizes replacement for this invocation only. To persist it,
+use the systemd instructions below.
 
 ## Optional systemd boot recovery
 
@@ -132,8 +167,8 @@ service should start after every reboot, including intentionally stopped
 services. The one-shot unit runs after Docker and `network-online.target`.
 It waits up to 30 two-second intervals for configured addresses and checks
 service readiness up to 12 times, with a four-minute overall timeout.
-It does not continuously monitor services, recreate running containers
-or stop competing applications.
+It never stops competing applications. Running containers are left alone
+unless you opt in to missing port repair.
 
 Use the original trusted deployment account without prefixing the scripts
 with sudo. Check these prerequisites:
@@ -171,6 +206,46 @@ and resolve failures before rebooting. A successful one-shot normally shows
 `UnitFileState=enabled`, `ActiveState=inactive`, `Result=success` and
 `ExecMainStatus=0`. Use the current boot journal to confirm it actually ran.
 
+### Adopt an older unit and enable port repair
+
+If the unit already exists, preview migration first. This also works for
+a managed unit that needs a policy change.
+
+```bash
+./scripts/boot-recovery.sh migrate --dry-run --repair-ports
+```
+
+Proceed only if the preview identifies a compatible unit or says it
+already matches. Migration preserves the enabled or disabled state.
+The enable command explicitly opts in to unattended port repair.
+
+```bash
+./scripts/boot-recovery.sh migrate --repair-ports &&
+./scripts/boot-recovery.sh enable --repair-ports &&
+./scripts/boot-recovery.sh test &&
+./scripts/boot-recovery.sh status
+```
+
+If there is no installed unit, skip migration and start at enable.
+Check for `RepairMissingPorts=yes`, `UnitFileState=enabled` and success
+in the journal. To return to start-only recovery, run
+`./scripts/boot-recovery.sh migrate --dry-run` followed by
+`./scripts/boot-recovery.sh migrate` without the repair flag.
+
+Migration accepts the exact original sample, its rendered version for
+this account and checkout, or either managed policy. A customized file,
+different checkout, running unit, link or drop-in requires manual review.
+Inspect it with `sudo systemctl cat jitsi-homelab.service`. Never discard
+a custom unit to bypass this check.
+
+Before replacing the file, migration verifies the new unit, creates a
+unique root-only mode 600 copy under
+`/etc/systemd/jitsi-homelab.service.backup.*` and compares its contents.
+Keep the printed backup path. If a reload fails after replacement,
+inspect the installed file and use the saved copy to restore the previous
+unit if needed, then run `sudo systemctl daemon-reload`. These unit backups
+are independent of the deployment archives in `backups/`.
+
 ### During installation
 
 ```bash
@@ -182,7 +257,8 @@ The installer pulls pinned images and may recreate services. Use this
 option during a planned install or when applying the new Compose health
 checks. If setup fails after installation, fix the reported issue and
 retry the standalone enable command. Running the installer without the
-flag preserves existing boot settings.
+flag preserves existing boot settings. The installer flag selects start-only
+recovery. Use migration to change an existing policy.
 
 ### Disable or troubleshoot the unit
 

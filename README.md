@@ -150,6 +150,8 @@ If HTTP and HTTPS refuse connections after reboot, start with [recovery and opti
 | Apply a prepared release | `./scripts/update.sh` |
 | Restore | `./scripts/restore.sh backups/<archive>.tar.gz` |
 | [Enable optional systemd recovery](docs/RECOVERY.md#optional-systemd-boot-recovery) | `./scripts/boot-recovery.sh enable` |
+| [Preview automatic repair of missing port mappings](docs/RECOVERY.md#automatic-repair-of-missing-publications) | `./scripts/recover.sh --dry-run --repair-ports` |
+| [Preview migration to boot-time port repair](docs/RECOVERY.md#adopt-an-older-unit-and-enable-port-repair) | `./scripts/boot-recovery.sh migrate --dry-run --repair-ports` |
 | Test recovery immediately | `./scripts/boot-recovery.sh test` |
 | Inspect the boot unit | `./scripts/boot-recovery.sh status` |
 | Disable and remove the managed unit | `./scripts/boot-recovery.sh disable` |

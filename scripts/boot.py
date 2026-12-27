@@ -12,7 +12,7 @@ DEST = Path("/etc/systemd/system") / UNIT
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def render(root, username):
+def render(root, username, repair=False):
     # Literal systemd values only. Reject specifiers, variables and line injection.
     path = str(root)
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", username):
@@ -25,6 +25,8 @@ def render(root, username):
     command = f"{path}/scripts/recover.sh"
     if " " in command:
         command = f'"{command}"'
+    if repair:
+        template = template.replace(" --boot\n", " --boot --repair-ports\n")
     return (template.replace("User=jitsi-admin", f"User={username}")
             .replace("ExecStart=/opt/jitsi-linux-homelab/scripts/recover.sh", f"ExecStart={command}")
             .replace("WorkingDirectory=/opt/jitsi-linux-homelab", f"WorkingDirectory={path}"))
@@ -45,7 +47,7 @@ def property_value(key):
     return result.stdout.strip()
 
 
-def publish(content):
+def publish(content, previous=None):
     # Verify first, then atomically link a root-owned file without replacing a
     # unit that another checkout might have installed since the ownership check.
     with tempfile.TemporaryDirectory() as directory:
@@ -55,26 +57,81 @@ def publish(content):
         stage = admin("mktemp", str(DEST.parent / ".jitsi-unit.XXXXXXXX"), capture=True).strip()
         try:
             admin("install", "-o", "root", "-g", "root", "-m", "0644", str(source), stage)
-            admin("ln", "-T", stage, str(DEST))
+            if previous is None:
+                admin("ln", "-T", stage, str(DEST))
+            else:
+                # Keep backups outside systemd's unit search path, never in
+                # the Jitsi state archive or a user-selected destination.
+                backup = admin("mktemp", str(DEST.parent.parent / (UNIT + ".backup.XXXXXXXX")),
+                               capture=True).strip()
+                if DEST.is_symlink() or DEST.read_bytes() != previous:
+                    raise ValueError("Unit changed during migration. Retry after review.")
+                admin("install", "-o", "root", "-g", "root", "-m", "0600", str(DEST), backup)
+                print("Original unit backed up at", backup, flush=True)
+                admin("cmp", "--", backup, str(DEST))
+                if DEST.is_symlink() or DEST.read_bytes() != previous:
+                    raise ValueError("Unit changed during backup. Refusing replacement.")
+                admin("mv", "-T", stage, str(DEST))
+                stage = None
         finally:
-            admin("unlink", stage)
+            if stage:
+                admin("unlink", stage)
 
 
-def manage(action):
+def check_fragment():
+    if not DEST.is_file() or property_value("FragmentPath") != str(DEST) or property_value("DropInPaths"):
+        raise ValueError("Expected the unmodified unit for this checkout. Check systemctl cat " + UNIT)
+
+
+def migrate(original, plain, automatic, desired, preview):
+    if original is None:
+        raise ValueError("No unit to migrate. Use enable instead.")
+    check_fragment()
+    if property_value("ActiveState") not in {"inactive", "failed"}:
+        raise ValueError("Wait for the running unit to finish.")
+    legacy = plain.partition("\n")[2].encode()
+    if original not in (plain.encode(), automatic.encode(), legacy, (ROOT / "systemd" / UNIT).read_bytes()):
+        raise ValueError("Custom or foreign unit. Review systemctl cat " + UNIT + " manually.")
+    if original == desired.encode():
+        print("Managed unit already matches. No migration needed.")
+        return
+    print("Compatible unit. Migration backs it up and preserves current enablement.")
+    if not preview:
+        publish(desired, original)
+        admin("systemctl", "daemon-reload")
+        check_fragment()
+        print("Unit migrated. Check status and enable if disabled.")
+
+
+def manage(action, repair=False, preview=False):
     if action == "status":
         if not DEST.exists() and not DEST.is_symlink():
             print("Boot recovery is not installed by this manager.")
             return
+        if DEST.is_file() and not DEST.is_symlink():
+            content = DEST.read_bytes()
+            if content.startswith(b"# Managed by scripts/boot-recovery.sh\n"):
+                print("RepairMissingPorts=" + ("yes" if b" --boot --repair-ports\n" in content else "no"), flush=True)
         subprocess.run(["systemctl", "show", UNIT, "--property",
                         "FragmentPath,UnitFileState,ActiveState,Result,ExecMainStatus"], check=True)
         return
 
-    if action not in {"enable", "disable", "test"} or os.getuid() != 1000:
+    if action not in {"enable", "disable", "test", "migrate"} or os.getuid() != 1000:
         raise ValueError("Use the deployment account (UID 1000) without sudo.")
-    content = render(ROOT, pwd.getpwuid(os.getuid()).pw_name)
-    if DEST.is_symlink() or (DEST.exists() and
-                            (not DEST.is_file() or DEST.read_bytes() != content.encode())):
-        raise ValueError("Existing unit differs or is linked. Review it manually before continuing.")
+    username = pwd.getpwuid(os.getuid()).pw_name
+    plain = render(ROOT, username)
+    automatic = render(ROOT, username, repair=True)
+    content = automatic if repair else plain
+    if DEST.is_symlink() or (DEST.exists() and (not DEST.is_file() or DEST.stat().st_nlink != 1)):
+        raise ValueError("Linked or irregular unit. Review manually.")
+    original = DEST.read_bytes() if DEST.exists() else None
+    if action == "migrate":
+        migrate(original, plain, automatic, content, preview)
+        return
+    if original is not None and original not in (plain.encode(), automatic.encode()):
+        raise ValueError("Unmanaged unit. Preview migrate --dry-run before adoption.")
+    if action == "enable" and original is not None and original != content.encode():
+        raise ValueError("Different repair policy. Use migrate to change it explicitly.")
     if not DEST.exists() and action == "disable":
         print("Boot recovery is already absent.")
         return
@@ -84,8 +141,7 @@ def manage(action):
                 raise ValueError("Another systemd unit or override exists. Review it manually.")
             publish(content)
         admin("systemctl", "daemon-reload")
-    if not DEST.is_file() or property_value("FragmentPath") != str(DEST) or property_value("DropInPaths"):
-        raise ValueError("Expected the unmodified unit for this checkout. Check systemctl cat " + UNIT)
+    check_fragment()
     if action == "disable":
         admin("systemctl", "disable", UNIT)
         admin("unlink", str(DEST))
@@ -102,6 +158,6 @@ def manage(action):
 
 if __name__ == "__main__":
     try:
-        manage(sys.argv[1])
+        manage(sys.argv[1], repair="--repair-ports" in sys.argv, preview="--dry-run" in sys.argv)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         sys.exit(f"Boot recovery error: {exc}. Check systemd and docs/RECOVERY.md.")

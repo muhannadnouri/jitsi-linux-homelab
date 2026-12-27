@@ -14,6 +14,8 @@ class BootTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dest = Path(tmp.name) / boot.UNIT
         self.calls = []
+        self.fail_backup = False
+        self.backup = self.dest.parent / "saved-unit"
         self.dropins = ""
         for mocked in (
             patch.object(boot, "DEST", self.dest),
@@ -30,8 +32,16 @@ class BootTests(unittest.TestCase):
         if args[:2] == ["sudo", "--"]:
             command = args[2:]
             if command[0] == "mktemp":
-                out = str(self.dest.parent / ".stage")
+                out = str(self.backup if ".backup." in command[1] else self.dest.parent / ".stage")
+            elif command[0] == "cmp":
+                self.assertEqual(self.backup.read_bytes(), self.dest.read_bytes())
+            elif command[0] == "mv":
+                Path(command[-2]).replace(command[-1])
             elif command[0] == "install":
+                if Path(command[-1]) == self.backup:
+                    self.assertIn("0600", command)
+                    if self.fail_backup:
+                        raise subprocess.CalledProcessError(1, command)
                 Path(command[-1]).write_bytes(Path(command[-2]).read_bytes())
             elif command[0] == "ln":
                 Path(command[-1]).hardlink_to(command[-2])
@@ -40,11 +50,60 @@ class BootTests(unittest.TestCase):
             elif command[0] != "systemctl":
                 self.fail(command)
         elif args[:2] == ["systemctl", "show"]:
+            if "ActiveState" in args:
+                out = "inactive"
             if "FragmentPath" in args and self.dest.exists():
                 out = str(self.dest)
             if "DropInPaths" in args:
                 out = self.dropins
         return subprocess.CompletedProcess(args, 0, stdout=out)
+
+    def test_migrate_legacy(self):
+        old = boot.render(boot.ROOT, "lab").partition("\n")[2]
+        self.dest.write_text(old)
+        boot.manage("migrate", repair=True, preview=True)
+        self.assertEqual(self.dest.read_text(), old)
+        self.assertFalse(any("sudo" in cmd for cmd in self.calls))
+        boot.manage("migrate", repair=True)
+        self.assertEqual(self.backup.read_text(), old)
+        self.assertIn(" --boot --repair-ports\n", self.dest.read_text())
+        self.assertFalse(any("enable" in cmd or "start" in cmd for cmd in self.calls))
+        boot.manage("migrate", repair=True)
+        self.assertEqual(sum("mv" in cmd for cmd in self.calls), 1)
+        boot.manage("enable", repair=True)
+        boot.manage("test")
+        boot.manage("disable")
+
+    def test_migrate_policy_requires_explicit_action(self):
+        boot.manage("enable")
+        with self.assertRaises(ValueError):
+            boot.manage("enable", repair=True)
+        boot.manage("migrate", repair=True)
+        self.assertEqual(self.backup.read_text(), boot.render(boot.ROOT, "lab"))
+        boot.manage("migrate")
+        self.assertEqual(self.dest.read_text(), boot.render(boot.ROOT, "lab"))
+
+    def test_migrate_refuses_custom_units_and_overrides(self):
+        template = boot.render(boot.ROOT, "lab")
+        for altered in (template + "Environment=KEY=value\n", template.replace("User=lab", "User=root")):
+            self.dest.write_text(altered)
+            with self.assertRaises(ValueError):
+                boot.manage("migrate")
+            self.assertEqual(self.dest.read_text(), altered)
+        self.dest.write_text(template)
+        self.dropins = "/etc/override.conf"
+        with self.assertRaises(ValueError):
+            boot.manage("migrate", repair=True)
+        self.assertFalse(self.backup.exists())
+
+    def test_migrate_backup_failure(self):
+        original = (boot.ROOT / "systemd" / boot.UNIT).read_text()
+        self.dest.write_text(original)
+        self.fail_backup = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            boot.manage("migrate", repair=True)
+        self.assertEqual(self.dest.read_text(), original)
+        self.assertFalse(any("mv" in cmd for cmd in self.calls))
 
     def test_lifecycle(self):
         boot.manage("status")

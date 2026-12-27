@@ -16,6 +16,8 @@ Logs may contain network addresses, names or meeting details. Redact before shar
 
 | Symptom | Check |
 |---|---|
+| Both services started but Docker shows saved ports matching and active ports missing | [Preview bounded automatic repair](RECOVERY.md#automatic-repair-of-missing-publications) |
+| Existing systemd unit differs | [Check compatibility and preview migration](RECOVERY.md#adopt-an-older-unit-and-enable-port-repair) |
 | Running web or JVB with missing or different active port mappings | [Check conflicts and preview targeted recreation](RECOVERY.md#repair-a-running-container-with-incorrect-published-ports) |
 | Installer cannot access Docker | Engine is running; correct local socket access; Compose plugin is available |
 | Installer reports a port in use | Check existing listeners and containers; adjust this project's bind addresses or use the shared proxy setup |
