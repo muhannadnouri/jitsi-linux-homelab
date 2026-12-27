@@ -11,3 +11,4 @@ __pycache__/
 work/
 outputs/
 .codex-attachments/
+diagnostics/

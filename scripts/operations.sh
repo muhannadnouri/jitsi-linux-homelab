@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Shared by read-only reports and recovery. Keep stdout safe for support bundles.
+# shellcheck source=scripts/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+
+open_deployment() {
+    [[ -f .env && ! -L .env && $(stat -c '%h:%a' .env) == 1:600 ]] ||
+        fail 'Restore the original .env as a private regular file (mode 600).'
+    [[ -f compose.yaml && ! -L compose.yaml ]] || fail 'Missing or linked compose.yaml.'
+    connect_docker
+    assert_scope
+    validate "$ROOT" >/dev/null || fail 'Invalid deployment. Check .env and compose.yaml.'
+    unset model
+    model=$(compose config --format json) || fail 'Cannot resolve Compose configuration.'
+}
+
+probe() {
+    if [[ $1 == storage ]]; then
+        state_command python3 scripts/probes.py storage <<< "$model"
+    else
+        timeout 20 python3 scripts/probes.py "$@" <<< "$model"
+    fi
+}
+
+# Never pass container error text or application logs through to the report.
+inventory() {
+    local name id details state health restarts code bindings
+    pending=()
+    blocked=0
+    # shellcheck disable=SC2034 # read by recover.sh
+    found=0
+    for name in web prosody jicofo jvb; do
+        id=$(compose ps -aq "$name") || fail 'Cannot list containers.'
+        if [[ -z $id ]]; then
+            echo "$name missing"
+            pending+=("$name")
+            continue
+        fi
+        [[ $id != *$'\n'* ]] || fail 'Multiple containers for one service. Inspect Compose manually.'
+        # shellcheck disable=SC2034 # read by recover.sh
+        found=1
+        details=$(engine inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}unchecked{{end}} {{.RestartCount}} {{.State.ExitCode}}' "$id") ||
+            fail 'Cannot inspect container.'
+        read -r state health restarts code <<< "$details"
+        [[ $details =~ ^(running|exited|created|dead|restarting|paused|removing)\ (healthy|unhealthy|starting|unchecked)\ [0-9]+\ [0-9]+$ ]] ||
+            fail 'Unexpected container state.'
+        echo "$name $state $health restarts=$restarts exit=$code"
+        case $state in
+            created|exited) pending+=("$name") ;;
+            running) if [[ $health == unhealthy || $health == starting ]]; then blocked=1; fi ;;
+            *) blocked=1 ;;
+        esac
+        if [[ $state == running && ( $name == web || $name == jvb ) ]]; then
+            bindings=$(engine inspect --format '{{json .NetworkSettings.Ports}}' "$id") ||
+                fail 'Cannot inspect published ports.'
+            probe published "$name" "$bindings" || blocked=1
+        fi
+        if [[ $state != running ]]; then
+            engine inspect --format '{{.State.Error}}' "$id" | python3 scripts/probes.py hints
+        fi
+    done
+}
+
+report() {
+    local failed=0
+    open_deployment
+    echo 'OK Docker, Compose, checkout and configuration'
+    inventory
+    if ((blocked || ${#pending[@]})); then failed=1; fi
+    if ! probe addresses; then
+        echo 'FAIL Check WEB_BIND_ADDRESS and MEDIA_BIND_ADDRESS against ip -br address'
+        failed=1
+    elif ! probe frontend; then
+        echo 'FAIL Frontend check'
+        failed=1
+    fi
+    if [[ $1 == doctor ]]; then
+        if ! probe storage; then echo 'FAIL Check config mounts and UID/GID 1000 permissions'; failed=1; fi
+        if ! check_ports 2>/dev/null; then echo 'FAIL Check port conflicts with ss -lntup and docker ps'; failed=1; fi
+        probe dns || echo 'WARN Check PUBLIC_URL DNS records'
+        systemctl is-enabled --quiet docker 2>/dev/null || echo 'WARN Check Docker boot enablement'
+        df -Pk . | awk 'END {print "Available KiB:", $4+0}'
+        if command -v ufw >/dev/null; then
+            as_root ufw status 2>/dev/null | grep '^Status: active' >/dev/null &&
+                echo 'UFW active, verify inbound rules and Docker filtering' || echo 'WARN Check UFW status'
+        fi
+        compose logs --no-color --tail=100 2>&1 | python3 scripts/probes.py hints || echo 'WARN Service logs unavailable'
+        journalctl -b -u docker -n 200 --no-pager 2>/dev/null | python3 scripts/probes.py hints ||
+            echo 'WARN Docker journal unavailable'
+    fi
+    if ((failed)); then echo 'UNHEALTHY. Review doctor.sh and recover.sh --dry-run.'; return 1; fi
+    echo 'Local checks passed. Verify external access and media separately.'
+}

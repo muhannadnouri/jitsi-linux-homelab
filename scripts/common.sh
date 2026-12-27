@@ -19,7 +19,7 @@ state_command() {
     if (( EUID == 1000 || EUID == 0 )); then "$@"; else as_root "$@"; fi
 }
 
-# Serialize install, update, backup, restore and uninstall against the same checkout.
+# Serialize install, update, recovery, backup, restore and uninstall against the same checkout.
 # The file is retained so all processes lock the same inode.
 lock_project() {
     [[ ! -L .jitsi.lock ]] || fail 'Project lock is a symbolic link.'
@@ -154,7 +154,7 @@ backup_project() (
     printf 'Backup created: %s\n' "$archive"
 )
 
-# Compose --wait verifies startup state; an actual WebRTC meeting is still a manual check.
+# Compose --wait verifies internal health checks; an actual WebRTC meeting is still a manual check.
 start_project() {
     check_ports
     compose pull
